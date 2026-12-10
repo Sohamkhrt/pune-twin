@@ -30,7 +30,7 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
   ["pipeline"]` (flat-layout discovery failed on `config` + `pipeline`). Baseline: 7 tests pass.
   No `data/` yet: s00/s01 never run on this machine.
 
-- 2026-12-10: s03_roads design: docs/superpowers/specs/2026-12-10-s03-roads-design.md (awaiting approval).
+- 2026-12-10: s03_roads design: docs/superpowers/specs/2026-12-10-s03-roads-design.md (approved).
   User wants every step run on the pilot area and shown as a browser map page before moving on.
 
 - 2026-12-10: s03_roads steps 1-5 built and user-checked on the pilot (branch s03-roads).
@@ -38,6 +38,17 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
   --step 5 --report 222-380 s (varies run to run), peak RAM 1.91 GB (launcher + worker process).
   Region: 107,148 staged roads -> 400,510 links, 57,177 junction shapes, 176 turn bans.
   RAM must be measured on the whole process tree: .venv python.exe on Windows is a launcher.
+
+## Next (resume here)
+
+1. Branch `s03-roads` is NOT merged. Before merging: run /code-review, /simplify, /security-review,
+   then merge to main (user approval needed).
+2. Deferred minors from final review (ledger: .superpowers/sdd/2026-12-10-s03-roads/progress.md, gitignored):
+   silent lanes/width parse failures; uneven lane split past kerb; kerb side reference on oneway=-1;
+   single-connection ring gets no lanes; stale later-step parquet after lower --step rerun;
+   missing restrictions.parquet crash; fixed preview port 8765; OSM value "constructor" breaks preview colours.
+3. Then next P1 plan script: 04_control (signals, crossings, speed breakers onto links).
+4. Preview: `cd pipeline; ..\.venv\Scripts\python -m scripts.preview --area pilot` (127.0.0.1:8765).
 
 ## Decisions
 
