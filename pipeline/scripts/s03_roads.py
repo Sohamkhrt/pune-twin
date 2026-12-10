@@ -5,10 +5,12 @@
 Steps (run up to --step):
     1  split ways at junctions into directed links, cut at the area edge
     2  lanes, speed, width and structure per link, defaults from config/road_defaults.toml
+    3  turn restrictions as banned link-to-link movements
 
 Output (data/<area>/roads/):
     nodes.parquet   link end nodes: junctions, way ends, area-edge cut points (Point)
     links.parquet   one row per direction of travel per way segment (LineString)
+    turn_bans.parquet  banned movements: from_link, via_node or via_links, to_link (Point)
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 from shapely import wkb
+from shapely import ops
 from shapely.geometry import LineString, Point, Polygon
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,10 +33,11 @@ from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.crs import lonlat_to_utm  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 from pune_twin.roads import attrs  # noqa: E402
+from pune_twin.roads.bans import Ban, build_bans  # noqa: E402
 from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
 from pune_twin.roads.topology import build_links  # noqa: E402
 
-STEPS = {1: "01_links", 2: "02_attrs"}
+STEPS = {1: "01_links", 2: "02_attrs", 3: "03_bans"}
 
 
 def area_polygon(b: BBox, n: int = 20) -> Polygon:
@@ -142,6 +146,69 @@ def preview_step2(page: Path, links: list[Link], link_attrs: list[dict], bbox: B
     return write_preview(page, title, layers, bbox, warnings)
 
 
+BAN_ARM_M = 30.0
+
+
+def ban_point(b: Ban, link_by_id: dict[int, Link]) -> Point:
+    if b.via_links:
+        return Point(link_by_id[b.via_links[0]].coords[0])
+    return Point(link_by_id[b.from_link].coords[-1])
+
+
+def write_bans(out: Path, bans: list[Ban], link_by_id: dict[int, Link], epsg: int) -> None:
+    geoparquet.write(out / "turn_bans.parquet", {
+        "relation_id": [b.relation_id for b in bans], "kind": [b.kind for b in bans],
+        "from_link": pa.array([b.from_link for b in bans], pa.int64()),
+        "via_node": pa.array([b.via_node for b in bans], pa.int64()),
+        "via_links": pa.array([b.via_links for b in bans], pa.list_(pa.int64())),
+        "to_link": pa.array([b.to_link for b in bans], pa.int64()),
+    }, [wkb.dumps(ban_point(b, link_by_id)) for b in bans], epsg, ["Point"])
+
+
+def ban_path(b: Ban, link_by_id: dict[int, Link]) -> LineString:
+    """The banned movement: the last 30 m of the approach, any via links, the first 30 m out."""
+    fl, tl = LineString(link_by_id[b.from_link].coords), LineString(link_by_id[b.to_link].coords)
+    parts = [ops.substring(fl, max(0.0, fl.length - BAN_ARM_M), fl.length)]
+    parts += [LineString(link_by_id[v].coords) for v in b.via_links]
+    parts.append(ops.substring(tl, 0.0, min(BAN_ARM_M, tl.length)))
+    coords = []
+    for p in parts:
+        coords.extend(p.coords)
+    return LineString(coords)
+
+
+def preview_step3(page: Path, bans: list[Ban], warnings: list[str], link_by_id: dict[int, Link],
+                  bbox: BBox, title: str) -> Path:
+    def name(lid: int) -> str:
+        l = link_by_id[lid]
+        return l.tags.get("name") or f"{l.tags.get('highway', 'road')} (way {l.way_id})"
+
+    paths, points, seen = [], [], set()
+    for b in bans:
+        info = {"relation_id": b.relation_id, "kind": b.kind, "from": name(b.from_link),
+                "to": name(b.to_link), "via": "road" if b.via_links else "junction"}
+        paths.append({**info, "geometry": wkb.dumps(ban_path(b, link_by_id))})
+        if b.relation_id not in seen:
+            seen.add(b.relation_id)
+            points.append({**info, "geometry": wkb.dumps(ban_point(b, link_by_id))})
+    outside = [w for w in warnings if "outside this area" in w]
+    other = [w for w in warnings if w not in outside]
+    msgs = [f"{len(seen):,} restrictions became {len(bans):,} banned movements "
+            "(an 'only' restriction bans every other exit).",
+            f"{len(outside):,} restrictions are outside this area and were skipped.",
+            f"{len(other):,} restrictions could not be matched to the road network:"] + other[:40]
+    main_links = [{"geometry": wkb.dumps(LineString(l.coords)), "name": l.tags.get("name"),
+                   "highway": l.tags.get("highway"), "link_id": l.link_id}
+                  for l in link_by_id.values() if not l.is_minor and l.dir == 1]
+    layers = [
+        PreviewLayer("banned movements (30 m in, 30 m out)", "line", to_features(paths), color_by="kind",
+                     arrows=True),
+        PreviewLayer("restriction locations", "point", to_features(points), color_by="kind", legend=False),
+        PreviewLayer("road network", "line", to_features(main_links), visible=False, group="previous step"),
+    ]
+    return write_preview(page, title, layers, bbox, msgs)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
@@ -165,6 +232,14 @@ def main(argv: list[str] | None = None) -> None:
         by_id = {w.way_id: w for w in ways}
         link_attrs = [attrs.assign(l, by_id[l.way_id], defaults) for l in links]
     write_network(out, links, nodes, cfg.epsg, link_attrs)
+    link_by_id = {l.link_id: l for l in links}
+    bans, ban_warnings = [], []
+    if args.step >= 3:
+        restrictions = pq.read_table(stage / "restrictions.parquet").to_pylist()
+        bans, ban_warnings = build_bans(restrictions, links)
+        write_bans(out, bans, link_by_id, cfg.epsg)
+        print(f"Step 3: {len(restrictions):,} restrictions -> {len(bans):,} banned movements, "
+              f"{len(ban_warnings):,} skipped")
     print(f"Step 1: {len(ways):,} ways -> {len(links):,} links, {len(nodes):,} nodes "
           f"({sum(n.is_junction for n in nodes.values()):,} junctions, "
           f"{sum(n.is_boundary for n in nodes.values()):,} edge cuts) in {time.time() - t0:,.1f} s")
@@ -177,8 +252,10 @@ def main(argv: list[str] | None = None) -> None:
         page = base / "preview" / f"{STEPS[args.step]}.html"
         if args.step == 1:
             preview_step1(page, links, nodes, stage, bbox, f"Step 1: directed links ({args.area})")
-        else:
+        elif args.step == 2:
             preview_step2(page, links, link_attrs, bbox, f"Step 2: lanes, speed and width ({args.area})")
+        else:
+            preview_step3(page, bans, ban_warnings, link_by_id, bbox, f"Step 3: turn restrictions ({args.area})")
         print(f"Preview written: {page}")
         if not args.no_open:
             serve(page)
