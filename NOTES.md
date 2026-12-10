@@ -1,0 +1,50 @@
+# NOTES
+
+Running log of decisions and state, so a fresh session can resume without re-reading the repo.
+Newest entries at the bottom of each section.
+
+## Constraints
+
+- Target: Windows laptop, 8 GB VRAM, 16 GB RAM, PowerShell 5 (no `&&` chaining).
+- 1:1 world, EPSG:32643, 1 unit = 1 m. Scene = UTM minus origin (E 350000, N 2030000); X east, Y up, Z = -north.
+- 60 fps at 100k instanced agents. 500 m tiles + LODs (R0..R3 = 500/1000/2000/4000 m), frustum culling, GPU instancing.
+- Sim runs in a separate process and sends binary state diffs.
+- Local servers bind to 127.0.0.1 only. Validate every user-loaded file (GTFS, scenarios). No secrets in git.
+- Each phase gets a perf budget test.
+
+## Workflow
+
+brainstorming -> writing-plans -> executing-plans, one phase at a time. TDD for pipeline and sim.
+Before commit: /code-review and /simplify. Before merge: /security-review.
+
+## State
+
+- 2026-12-10: P1 in progress. Done (commit 0508919): `config/region.toml`, `pune_twin/{config,crs,geoparquet}.py`,
+  `s00_fetch` (Geofabrik western-zone PBF + Copernicus GLO-30 DEM), `s01_stage` (OSM -> data/stage/*.parquet:
+  roads, peds, buildings, control, rail, landuse; osm_id + tags JSON + WKB in grid metres), 7 tests.
+- 2026-12-10: Plan = `Pune 1 1 transit sandbox implementation plan.pdf` (repo root, untracked). Same content as the
+  Claude Docs doc https://claude.ai/artifact/E4MgGuMaGpeDwpHZZL3bSg (tab 1 plan, tab 2 mechanics map of 104 mechanics).
+- 2026-12-10: Repo `s01_stage` covers plan scripts 01_clip + 02_stage in one pass (pyosmium + pyproj, not osmium CLI
+  + DuckDB). Next plan script: 03_roads.
+- 2026-12-10: `.venv` is Python 3.15.2. `pip install -e ".[dev]"` needed `[tool.setuptools.packages.find] where =
+  ["pipeline"]` (flat-layout discovery failed on `config` + `pipeline`). Baseline: 7 tests pass.
+  No `data/` yet: s00/s01 never run on this machine.
+
+## Decisions
+
+- Pipeline: Python 3.11+, pyosmium, shapely 2, pyarrow GeoParquet, duckdb, rasterio.
+- Chunks: 500 m squares aligned to the UTM grid, key = `crs.chunk_key(e, n)`.
+- Sim link lengths use `crs.ground_length()` (grid scale factor ~0.99978 in Pune).
+
+- Stack (from plan): Rust sim engine (SoA, rayon, PyO3), Three.js WebGPU viewer (WebGL2 fallback), PMTiles for 2D,
+  SQLite scenario event log, Python/Polars analysis. Sim 10 Hz, viewer interpolates to 60 fps, ~10 B/agent diffs,
+  zstd, local WebSocket.
+- P1 scope: scripts 00-11, R0-R3 render tiers, worker loader + LRU cache, free-fly + street camera, metre ruler,
+  provenance view (mapped vs inferred).
+- P1 gate: 60 fps street level, >=30 fps region fly-over, VRAM < 3.5 GB, all 11_validate checks pass.
+
+## Open questions
+
+- Project origin: repo N 2030000, plan example says N 2020000. Repo value kept unless user says otherwise.
+- From plan: GTFS has shapes.txt? Any observed data? Browser vs desktop (plan assumes browser)? Priority corridors?
+- Exact region polygon (`config/region.geojson`) still to draw; bbox used for now.
