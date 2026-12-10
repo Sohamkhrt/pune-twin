@@ -18,6 +18,19 @@ min_lat = 18.38
 max_lon = 74.10
 max_lat = 18.82
 
+[pilot]
+# Small area for fast step-by-step checks: Shivajinagar, FC Road, JM Road, Deccan,
+# Ganeshkhind Road and University Chowk, Aundh, Baner. Outputs go to data/pilot/.
+name = "Shivajinagar, FC Road, Ganeshkhind, Aundh, Baner"
+min_lon = 73.765
+min_lat = 18.505
+max_lon = 73.862
+max_lat = 18.572
+
+[roads]
+clip_buffer_m = 500          # stage ways with any node within this distance of the area
+junction_merge_m = 20        # junction nodes closer than this form one junction (chowk)
+
 [chunks]
 size_m = 500                 # R0 chunk edge length in metres
 lod_group_sizes_m = [500, 1000, 2000, 4000]   # R0..R3
