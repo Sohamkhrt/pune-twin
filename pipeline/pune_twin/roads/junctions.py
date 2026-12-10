@@ -12,6 +12,7 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 
+from .attrs import parse_layer
 from .model import Link, NodeInfo
 
 SETBACK_MARGIN_M = 1.0
@@ -29,9 +30,9 @@ def seed_nodes(nodes: dict[int, NodeInfo], links: list[Link]) -> set[int]:
 
 def _level(tags: dict) -> int:
     """Vertical level of a road: its layer tag, or 1 for an untagged bridge, -1 for a tunnel."""
-    v = tags.get("layer", "")
-    if v.lstrip("-").isdigit():
-        return int(v)
+    v = parse_layer(tags.get("layer", ""))
+    if v is not None:
+        return v
     if tags.get("bridge", "no") != "no":
         return 1
     if tags.get("tunnel", "no") != "no":

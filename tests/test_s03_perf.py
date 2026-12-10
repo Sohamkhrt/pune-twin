@@ -55,11 +55,14 @@ def test_s03_pilot_under_budget():
     proc, peak = psutil.Process(p.pid), 0
     while p.poll() is None:
         try:
-            peak = max(peak, proc.memory_info().rss)
+            # the venv python.exe on Windows is a launcher: count the real interpreter (its child) too
+            tree = [proc, *proc.children(recursive=True)]
+            peak = max(peak, sum(q.memory_info().rss for q in tree))
         except psutil.NoSuchProcess:
             break
         time.sleep(0.1)
     elapsed = time.time() - t0
     assert p.returncode == 0, p.stderr.read().decode(errors="replace")[-2000:]
+    assert peak > 100 * 1024 ** 2, "memory was not measured"
     assert elapsed < 60, f"{elapsed:.1f} s"
     assert peak < 2 * 1024 ** 3, f"peak RSS {peak / 1e9:.2f} GB"

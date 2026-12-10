@@ -179,6 +179,7 @@ def write_bans(out: Path, bans: list[Ban], link_by_id: dict[int, Link], epsg: in
         "via_node": pa.array([b.via_node for b in bans], pa.int64()),
         "via_links": pa.array([b.via_links for b in bans], pa.list_(pa.int64())),
         "to_link": pa.array([b.to_link for b in bans], pa.int64()),
+        "exceptions": pa.array([b.exceptions for b in bans], pa.list_(pa.string())),
     }
     if clusters is not None:
         cols["via_junction"] = pa.array(

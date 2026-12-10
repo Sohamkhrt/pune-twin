@@ -80,3 +80,22 @@ def test_unknown_class_falls_back_to_unclassified():
 def test_link_road_uses_parent_lane_width():
     assert DEF["primary_link"].lane_width_m == DEF["primary"].lane_width_m
     assert DEF["primary_link"].speed_kmh == 30 and DEF["primary_link"].lanes_per_dir == 1
+
+
+@pytest.mark.parametrize("tags", [
+    {"highway": "residential", "oneway": "yes", "lanes": "0", "width": "5"},
+    {"highway": "residential", "lanes:forward": "0", "lanes:backward": "0", "width": "5"},
+])
+def test_zero_lanes_falls_back_to_default(tags):
+    a = links_for(tags)[1]
+    assert a["lanes"] >= 1 and a["src_lanes"] == "default"
+
+
+@pytest.mark.parametrize("layer", ["--1", "²", "1;2", "x"])
+def test_bad_layer_tag_does_not_crash(layer):
+    assert links_for({"highway": "primary", "layer": layer})[1]["layer"] in (0, 1)
+
+
+def test_zero_maxspeed_falls_back_to_default():
+    a = links_for({"highway": "primary", "maxspeed": "0"})[1]
+    assert a["speed_kmh"] == DEF["primary"].speed_kmh and a["src_speed_kmh"] == "default"

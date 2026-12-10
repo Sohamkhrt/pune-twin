@@ -33,6 +33,12 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - 2026-12-10: s03_roads design: docs/superpowers/specs/2026-12-10-s03-roads-design.md (awaiting approval).
   User wants every step run on the pilot area and shown as a browser map page before moving on.
 
+- 2026-12-10: s03_roads steps 1-5 built and user-checked on the pilot (branch s03-roads).
+  Region budget (first run, this laptop): s01_stage --area region 172 s; s03_roads --area region
+  --step 5 --report 222-380 s (varies run to run), peak RAM 1.91 GB (launcher + worker process).
+  Region: 107,148 staged roads -> 400,510 links, 57,177 junction shapes, 176 turn bans.
+  RAM must be measured on the whole process tree: .venv python.exe on Windows is a launcher.
+
 ## Decisions
 
 - Pilot area (user's choice): Shivajinagar, FC Road, Ganeshkhind, Aundh, Baner. bbox lon 73.765-73.862, lat 18.505-18.572.

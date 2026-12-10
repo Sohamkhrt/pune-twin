@@ -55,6 +55,8 @@ def parse_maxspeed(s: str) -> float | None:
             log.warning("unknown maxspeed %r, using the class default", s)
         return None
     n, unit = v
+    if n <= 0:
+        return None
     if unit in ("", "km/h", "kmh", "kph"):
         return n
     if unit == "mph":
@@ -68,9 +70,17 @@ def parse_width(s: str) -> float | None:
 
 
 def parse_lanes(s: str) -> int | None:
-    """Lane count; 'a;b' (lanes that vary along the way) takes the larger."""
-    vals = [int(p) for p in (s or "").split(";") if p.strip().isdigit()]
-    return max(vals) if vals else None
+    """Lane count; 'a;b' (lanes that vary along the way) takes the larger. Below 1 is None."""
+    vals = [int(p) for p in (s or "").split(";") if p.strip().isascii() and p.strip().isdigit()]
+    return max(vals) if vals and max(vals) >= 1 else None
+
+
+def parse_layer(s: str) -> int | None:
+    """OSM layer as an int; None for anything else ('1;2', '--1', '²')."""
+    try:
+        return int(s.strip()) if s and s.strip().lstrip("-").isascii() else None
+    except ValueError:
+        return None
 
 
 def unknown_speeds() -> list[str]:
@@ -121,7 +131,7 @@ def assign(link: Link, way: RoadWay, defaults: dict[str, ClassDefaults]) -> dict
         "lanes": lanes, "speed_kmh": speed, "width_m": width, "lane_width_m": d.lane_width_m,
         "surface": tags.get("surface"), "bridge": tags.get("bridge", "no") not in ("no", ""),
         "tunnel": tags.get("tunnel", "no") not in ("no", ""),
-        "layer": int(tags["layer"]) if tags.get("layer", "").lstrip("-").isdigit() else 0,
+        "layer": parse_layer(tags.get("layer", "")) or 0,
         "roundabout": tags.get("junction") in ("roundabout", "circular"),
         "src_lanes": src_lanes, "src_speed_kmh": src_speed, "src_width_m": src_width,
         "width_warning": warn,

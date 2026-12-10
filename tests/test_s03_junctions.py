@@ -115,3 +115,10 @@ def test_flyover_junction_does_not_merge_with_ground_junction():
     links, nodes, _ = build(ways)
     c = cluster(nodes, links, 20)
     assert c[2] != c[6]
+
+
+def test_bad_layer_tag_does_not_crash_clustering():
+    ways = [RoadWay(1, [1, 2, 3], [P(-100, 0), P(0, 0), P(100, 0)], {"highway": "primary", "layer": "--1"}),
+            RoadWay(2, [2, 4], [P(0, 0), P(0, -100)], PRI)]
+    links, nodes, _ = build(ways)
+    cluster(nodes, links, 20)

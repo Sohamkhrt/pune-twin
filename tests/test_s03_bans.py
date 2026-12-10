@@ -85,3 +85,28 @@ def test_to_link_respects_oneway():
     links, _ = build_links(ways, AREA)
     bans, warn = build_bans([rel(5, "no_straight_on", 10, 11, via_node=2)], links)
     assert bans == [] and "5" in warn[0]   # cannot enter a one-way against its direction
+
+
+def test_from_way_through_via_node_is_ambiguous_warning():
+    # way 10 runs W->E straight through node 2, so two of its links end at node 2
+    ways = [RoadWay(10, [1, 2, 3], [P(-100, 0), P(0, 0), P(100, 0)], RES),
+            RoadWay(12, [2, 4], [P(0, 0), P(0, 100)], RES)]
+    links, _ = build_links(ways, AREA)
+    bans, warn = build_bans([rel(9, "no_left_turn", 10, 12, via_node=2)], links)
+    assert bans == [] and "9" in warn[0] and "ambiguous" in warn[0]
+
+
+def test_except_tag_kept_on_ban():
+    links = cross()
+    r = rel(1, "no_right_turn", 10, 13, via_node=2)
+    r["tags"] = '{"type":"restriction","restriction":"no_right_turn","except":"psv;bus"}'
+    bans, _ = build_bans([r], links)
+    assert bans[0].exceptions == ["psv", "bus"]
+
+
+def test_conditional_restriction_warned():
+    links = cross()
+    r = rel(2, "no_right_turn", 10, 13, via_node=2)
+    r["tags"] = '{"type":"restriction","restriction":"no_right_turn","restriction:conditional":"none @ (Su)"}'
+    bans, warn = build_bans([r], links)
+    assert len(bans) == 1 and any("conditional" in w for w in warn)
