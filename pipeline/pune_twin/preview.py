@@ -73,13 +73,14 @@ def _embed(obj) -> str:
 
 
 def write_preview(path: Path, title: str, layers: list[PreviewLayer], bbox: BBox,
-                  warnings: list[str] = ()) -> Path:
+                  warnings: list[str] = (), base: Literal["osm", "sat"] = "osm") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {
         "title": title,
         "bbox": [bbox.min_lon, bbox.min_lat, bbox.max_lon, bbox.max_lat],
         "layers": [asdict(layer) for layer in layers],
         "warnings": list(warnings),
+        "base": base,
     }
     html = (TEMPLATE.read_text(encoding="utf-8")
             .replace("{{VERSION}}", MAPLIBRE_VERSION)

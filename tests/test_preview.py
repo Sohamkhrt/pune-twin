@@ -84,3 +84,10 @@ def test_street_base_map_does_not_use_osm_tile_servers():
     js = TEMPLATE.read_text(encoding="utf-8")
     assert "tile.openstreetmap.org" not in js and "cartocdn" not in js
     assert "World_Street_Map" in js
+
+
+def test_preview_can_open_on_satellite(tmp_path):
+    html = write_preview(tmp_path / "x.html", "t", [_line_layer()], PILOT, base="sat").read_text("utf-8")
+    assert '"base":"sat"' in html
+    from pune_twin.preview import TEMPLATE
+    assert "setBase(DATA.base" in TEMPLATE.read_text(encoding="utf-8")

@@ -7,6 +7,7 @@ Steps (run up to --step):
     2  lanes, speed, width and structure per link, defaults from config/road_defaults.toml
     3  turn restrictions as banned link-to-link movements
     4  merge nearby junction nodes into chowks, junction polygons, links cut back to them
+    5  lane centrelines, kerb lines and stop lines
 
 Output (data/<area>/roads/):
     nodes.parquet   link end nodes: junctions, way ends, area-edge cut points (Point)
@@ -33,12 +34,12 @@ from pune_twin import config, geoparquet  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.crs import lonlat_to_utm  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
-from pune_twin.roads import attrs, junctions  # noqa: E402
+from pune_twin.roads import attrs, junctions, lanes  # noqa: E402
 from pune_twin.roads.bans import Ban, build_bans  # noqa: E402
 from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
 from pune_twin.roads.topology import build_links  # noqa: E402
 
-STEPS = {1: "01_links", 2: "02_attrs", 3: "03_bans", 4: "04_junctions"}
+STEPS = {1: "01_links", 2: "02_attrs", 3: "03_bans", 4: "04_junctions", 5: "05_lanes"}
 
 
 def area_polygon(b: BBox, n: int = 20) -> Polygon:
@@ -275,6 +276,59 @@ def preview_step3(page: Path, bans: list[Ban], warnings: list[str], link_by_id: 
     return write_preview(page, title, layers, bbox, msgs)
 
 
+def build_markings(links: list[Link], link_attrs: list[dict], extra: dict[str, list],
+                   polys: dict) -> dict[str, list[dict]]:
+    """Lane centrelines, kerbs and stop lines as row dicts with a shapely `geom`."""
+    per_seg = Counter((l.way_id, l.seg) for l in links)
+    out: dict[str, list[dict]] = {"lanes": [], "kerbs": [], "stoplines": []}
+    kerbed = set()
+    for i, l in enumerate(links):
+        t = extra["geometry_trimmed"][i]
+        if t is None:
+            continue
+        geom, a = wkb.loads(t), link_attrs[i]
+        oneway = per_seg[(l.way_id, l.seg)] == 1
+        for k, lane in enumerate(lanes.lane_centrelines(geom, a["lanes"], a["lane_width_m"], oneway)):
+            out["lanes"].append({"link_id": l.link_id, "lane_index": k, "is_minor": l.is_minor, "geom": lane})
+        if (l.way_id, l.seg) not in kerbed:
+            kerbed.add((l.way_id, l.seg))
+            for side, kerb in zip(("left", "right"), lanes.kerbs(geom, a["width_m"])):
+                out["kerbs"].append({"way_id": l.way_id, "seg": l.seg, "side": side, "is_minor": l.is_minor,
+                                     "geom": kerb})
+        j = extra["to_junction"][i]
+        s = lanes.stop_line(geom, a["lanes"], a["lane_width_m"], oneway, polys.get(j))
+        if s is not None:
+            out["stoplines"].append({"link_id": l.link_id, "junction_id": j, "is_minor": l.is_minor, "geom": s})
+    return out
+
+
+def write_markings(out: Path, marks: dict[str, list[dict]], epsg: int) -> None:
+    for name, rows in marks.items():
+        cols = {k: [r[k] for r in rows] for k in (rows[0] if rows else {}) if k != "geom"}
+        geoparquet.write(out / f"{name}.parquet", cols, [r["geom"].wkb for r in rows], epsg, ["LineString"])
+
+
+def preview_step5(page: Path, marks: dict[str, list[dict]], polys: dict, bbox: BBox, title: str) -> Path:
+    def feats(rows):
+        return to_features([{**{k: v for k, v in r.items() if k not in ("geom", "is_minor")},
+                             "geometry": r["geom"].wkb} for r in rows if not r["is_minor"]])
+    jf = to_features([{"geometry": wkb.dumps(p), "junction_id": j} for j, p in polys.items()])
+    n = {k: sum(1 for r in v if not r["is_minor"]) for k, v in marks.items()}
+    warnings = [
+        f"{n['lanes']:,} lane centrelines, {n['kerbs']:,} kerb lines and {n['stoplines']:,} stop lines "
+        "on main roads (service lanes and tracks are in the data but not drawn here).",
+        "Opens on satellite: kerbs should sit on the road edges and lanes inside them.",
+        "Lane counts and widths are mostly defaults (step 2), so misfits here usually mean a wrong default.",
+    ]
+    layers = [
+        PreviewLayer("kerb lines", "line", feats(marks["kerbs"]), legend=False),
+        PreviewLayer("lane centrelines", "line", feats(marks["lanes"]), color_by="lane_index", arrows=True),
+        PreviewLayer("stop lines", "line", feats(marks["stoplines"]), legend=False),
+        PreviewLayer("junction shapes", "fill", jf, visible=False, group="previous step"),
+    ]
+    return write_preview(page, title, layers, bbox, warnings, base="sat")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
@@ -322,7 +376,15 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Step 4: {len(polys):,} junction shapes, {merged:,} of them merged from several nodes, "
               f"{sum(link_extra['internal']):,} internal links")
 
+    marks = None
+    if args.step >= 5:
+        marks = build_markings(links, link_attrs, link_extra, polys)
+        print(f"Step 5: {len(marks['lanes']):,} lanes, {len(marks['kerbs']):,} kerbs, "
+              f"{len(marks['stoplines']):,} stop lines")
+
     write_network(out, links, nodes, cfg.epsg, link_attrs, clusters, link_extra)
+    if marks:
+        write_markings(out, marks, cfg.epsg)
     if args.step >= 3:
         write_bans(out, bans, link_by_id, cfg.epsg, clusters)
     if args.step >= 4:
@@ -337,8 +399,10 @@ def main(argv: list[str] | None = None) -> None:
             preview_step2(page, links, link_attrs, bbox, f"Step 2: lanes, speed and width ({args.area})")
         elif args.step == 3:
             preview_step3(page, bans, ban_warnings, link_by_id, bbox, f"Step 3: turn restrictions ({args.area})")
-        else:
+        elif args.step == 4:
             preview_step4(page, links, link_extra, polys, clusters, bbox, f"Step 4: junctions ({args.area})")
+        else:
+            preview_step5(page, marks, polys, bbox, f"Step 5: lanes, kerbs and stop lines ({args.area})")
         print(f"Preview written: {page}")
         if not args.no_open:
             serve(page)

@@ -183,6 +183,7 @@ function arrowImage() {
 const clickable = [];
 
 map.once("style.load", () => {
+  setBase(DATA.base || "osm");
   map.addImage("arrow", arrowImage(), { pixelRatio: 2 });
   const groups = {};
   DATA.layers.forEach((layer, n) => {
