@@ -35,6 +35,7 @@ from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.crs import lonlat_to_utm  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 from pune_twin.roads import attrs, junctions, lanes  # noqa: E402
+from pune_twin.roads.report import coverage  # noqa: E402
 from pune_twin.roads.bans import Ban, build_bans  # noqa: E402
 from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
 from pune_twin.roads.topology import build_links  # noqa: E402
@@ -329,11 +330,40 @@ def preview_step5(page: Path, marks: dict[str, list[dict]], polys: dict, bbox: B
     return write_preview(page, title, layers, bbox, warnings, base="sat")
 
 
+def write_report(out: Path, cells: list[dict], epsg: int) -> None:
+    keys = [k for k in cells[0] if k != "geom"] if cells else []
+    geoparquet.write(out / "coverage.parquet", {k: [c[k] for c in cells] for k in keys},
+                     [c["geom"].wkb for c in cells], epsg, ["Polygon"])
+    with open(out / "coverage.csv", "w", encoding="utf-8", newline="") as f:
+        f.write(",".join(keys) + "\n")
+        for c in cells:
+            f.write(",".join(f"{c[k]:.3f}" if isinstance(c[k], float) else str(c[k]) for k in keys) + "\n")
+
+
+def preview_report(page: Path, cells: list[dict], bbox: BBox, title: str) -> Path:
+    def bucket(v: float) -> str:
+        return "under 50 %" if v < 0.5 else "50 to 80 %" if v < 0.8 else "80 to 95 %" if v < 0.95 else "95 % or more"
+    feats = [{"geometry": c["geom"].wkb, "links": c["links"],
+              "lanes guessed": f"{c['default_lanes']:.0%}", "speed guessed": f"{c['default_speed']:.0%}",
+              "width guessed": f"{c['default_width']:.0%}", "share": bucket(c["default_lanes"])}
+             for c in cells]
+    n = sum(c["links"] for c in cells)
+    dl = sum(c["default_lanes"] * c["links"] for c in cells) / max(n, 1)
+    warnings = [f"{len(cells):,} cells of 2 km with {n:,} main-road links; {dl:.0%} of their lane counts are guessed.",
+                "Each cell is coloured by the share of links whose lane count came from a default. "
+                "Click a cell for speed and width too.",
+                "Ward boundaries are not staged yet, so the report uses a 2 km grid."]
+    return write_preview(page, title, [PreviewLayer("share of guessed lane counts", "fill", to_features(feats),
+                                                    color_by="share")], bbox, warnings)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
     ap.add_argument("--step", type=int, choices=sorted(STEPS), default=max(STEPS))
     ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--report", action="store_true",
+                    help="write coverage.csv/.parquet; with --preview the page shows the report")
     ap.add_argument("--no-open", action="store_true", help="write the preview but do not serve it")
     args = ap.parse_args(argv)
     cfg = load()
@@ -389,11 +419,19 @@ def main(argv: list[str] | None = None) -> None:
         write_bans(out, bans, link_by_id, cfg.epsg, clusters)
     if args.step >= 4:
         write_junctions(out, polys, clusters, cfg.epsg)
+    cells = None
+    if args.report and link_attrs:
+        cells = coverage(links, link_attrs)
+        write_report(out, cells, cfg.epsg)
+        print(f"Report: {len(cells):,} cells -> {out / 'coverage.csv'}")
     print(f"Wrote {out} in {time.time() - t0:,.1f} s")
 
     if args.preview:
         page = base / "preview" / f"{STEPS[args.step]}.html"
-        if args.step == 1:
+        if cells is not None:
+            page = preview_report(base / "preview" / "06_coverage.html", cells, bbox,
+                                  f"Guessed road data ({args.area})")
+        elif args.step == 1:
             preview_step1(page, links, nodes, stage, bbox, f"Step 1: directed links ({args.area})")
         elif args.step == 2:
             preview_step2(page, links, link_attrs, bbox, f"Step 2: lanes, speed and width ({args.area})")
