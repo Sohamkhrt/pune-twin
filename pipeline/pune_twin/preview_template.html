@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} · pune-twin check</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@{{VERSION}}/dist/maplibre-gl.css"
+      integrity="{{CSS_SRI}}" crossorigin="anonymous">
+<script src="https://unpkg.com/maplibre-gl@{{VERSION}}/dist/maplibre-gl.js"
+        integrity="{{JS_SRI}}" crossorigin="anonymous"></script>
+<style>
+  :root {
+    --paper: #f4f6f7;
+    --ink: #16232e;
+    --muted: #4d5c68;
+    --rule: #cfd7dc;
+    --focus: #0a5fa3;
+    --warn: #8a4500;
+    --panel-w: 20rem;
+    font: 15px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  #map { position: fixed; inset: 0; }
+
+  #panel {
+    position: fixed; top: 0; left: 0; bottom: 0; width: var(--panel-w);
+    background: var(--paper); border-right: 1px solid var(--rule);
+    overflow-y: auto; padding: 1rem 1.1rem 2rem; z-index: 2;
+    transition: transform .18s ease-out;
+  }
+  body.collapsed #panel { transform: translateX(-100%); }
+  @media (prefers-reduced-motion: reduce) { #panel { transition: none; } }
+
+  #toggle {
+    position: fixed; top: .75rem; left: calc(var(--panel-w) + .75rem); z-index: 3;
+    font: inherit; font-weight: 600; padding: .4rem .8rem; border-radius: .4rem;
+    border: 1px solid var(--rule); background: #fff; color: var(--ink); cursor: pointer;
+    box-shadow: 0 1px 3px rgba(22,35,46,.25);
+  }
+  body.collapsed #toggle { left: .75rem; }
+
+  h1 { font-size: 1.25rem; line-height: 1.25; margin: 0 0 .15rem; font-weight: 650; }
+  .sub { color: var(--muted); margin: 0 0 1rem; font-size: .87rem; }
+  fieldset { border: 0; padding: 0; margin: 0 0 1.1rem; }
+  legend { font-weight: 650; font-size: .95rem; padding: 0; margin-bottom: .35rem; }
+  .layer { margin: .15rem 0 .55rem; }
+  .layer > label { display: flex; gap: .5rem; align-items: center; cursor: pointer; }
+  .layer input { width: 1.05rem; height: 1.05rem; accent-color: var(--focus); }
+  .count { color: var(--muted); font-size: .85rem; margin-left: auto; font-variant-numeric: tabular-nums; }
+  .keys { list-style: none; margin: .3rem 0 0 1.55rem; padding: 0; font-size: .85rem; }
+  .keys li { display: flex; align-items: center; gap: .45rem; }
+  .sw { width: 1.4rem; height: .3rem; border-radius: .15rem; flex: none; }
+  .sw.dot { width: .65rem; height: .65rem; border-radius: 50%; }
+  .base label { display: block; margin: .15rem 0; cursor: pointer; }
+
+  #warnings { margin: 0; padding-left: 1.1rem; color: var(--warn); font-size: .87rem; }
+  #warnings:empty::before { content: "No warnings for this step."; color: var(--muted); margin-left: -1.1rem; }
+  .help { color: var(--muted); font-size: .82rem; margin-top: 1.5rem; }
+  kbd { font: inherit; font-size: .78rem; border: 1px solid var(--rule); border-bottom-width: 2px;
+        border-radius: .25rem; padding: 0 .3rem; background: #fff; }
+
+  #status {
+    position: fixed; right: .75rem; top: .75rem; z-index: 3; background: var(--ink); color: #fff;
+    padding: .35rem .7rem; border-radius: .4rem; font-size: .85rem;
+  }
+  #status[hidden] { display: none; }
+
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+  .props { border-collapse: collapse; font-size: .82rem; max-width: 22rem; }
+  .props th { text-align: left; color: var(--muted); font-weight: 600; padding: .1rem .6rem .1rem 0; vertical-align: top; }
+  .props td { padding: .1rem 0; word-break: break-word; }
+  .props caption { text-align: left; font-weight: 650; font-size: .9rem; padding-bottom: .25rem; }
+  .maplibregl-popup-content { max-height: 22rem; overflow-y: auto; color: var(--ink); }
+
+  @media (max-width: 40rem) { :root { --panel-w: 85vw; } }
+</style>
+</head>
+<body>
+<div id="map" role="region" aria-label="Map"></div>
+<button id="toggle" aria-controls="panel" aria-expanded="true">Hide panel</button>
+<div id="status" role="status" aria-live="polite">Loading map tiles…</div>
+
+<aside id="panel" aria-label="Layers and checks">
+  <h1 id="title"></h1>
+  <p class="sub">Click a feature to see what the pipeline decided about it.</p>
+
+  <div id="groups"></div>
+
+  <fieldset class="base">
+    <legend>Background</legend>
+    <label><input type="radio" name="base" value="osm" checked> Street map</label>
+    <label><input type="radio" name="base" value="sat"> Satellite</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Warnings</legend>
+    <ul id="warnings"></ul>
+  </fieldset>
+
+  <p class="help"><kbd>L</kbd> show or hide this panel · <kbd>S</kbd> switch background ·
+    <kbd>Esc</kbd> close the details popup</p>
+</aside>
+
+<script type="application/json" id="data">{{DATA}}</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("data").textContent);
+
+// Road classes in order of importance; other properties fall back to PALETTE.
+const ROAD_COLORS = {
+  motorway: "#7a1f5c", trunk: "#b3261e", primary: "#d9621a", secondary: "#c29100",
+  tertiary: "#2f8f3a", unclassified: "#1f7a8c", residential: "#3466c2",
+  living_street: "#6a4fc2", service: "#7d8790", track: "#8b6a43", road: "#555f69",
+};
+const PALETTE = ["#3466c2", "#d9621a", "#2f8f3a", "#b3261e", "#6a4fc2", "#c29100",
+                 "#1f7a8c", "#a8326e", "#555f69", "#8b6a43"];
+
+function colorsFor(layer) {
+  if (!layer.color_by) return null;
+  const values = [...new Set(layer.features.map(f => String(f.properties[layer.color_by])))].sort();
+  const map = {};
+  let i = 0;
+  for (const v of values) map[v] = ROAD_COLORS[v.replace(/_link$/, "")] || PALETTE[i++ % PALETTE.length];
+  return map;
+}
+
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+document.getElementById("title").textContent = DATA.title;
+for (const w of DATA.warnings) document.getElementById("warnings").appendChild(el("li", {}, w));
+
+const map = new maplibregl.Map({
+  container: "map",
+  bounds: [[DATA.bbox[0], DATA.bbox[1]], [DATA.bbox[2], DATA.bbox[3]]],
+  fitBoundsOptions: { padding: 40 },
+  style: {
+    version: 8,
+    sources: {
+      // Esri World Street Map: keyless and no Referer needed. The OSM foundation's own tile
+      // servers block pages without a Referer (local files), and CARTO now requires a key.
+      osm: { type: "raster", tileSize: 256, maxzoom: 19,
+             tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}"],
+             attribution: "Map © Esri, HERE, Garmin, OpenStreetMap contributors" },
+      sat: { type: "raster", tileSize: 256, maxzoom: 19,
+             tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+             attribution: "Imagery © Esri, Maxar, Earthstar Geographics" },
+    },
+    layers: [
+      { id: "base-osm", type: "raster", source: "osm", paint: { "raster-saturation": -0.6 } },
+      { id: "base-sat", type: "raster", source: "sat", layout: { visibility: "none" } },
+    ],
+  },
+});
+map.addControl(new maplibregl.NavigationControl(), "top-right");
+map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
+
+const status = document.getElementById("status");
+map.on("dataloading", () => { status.hidden = false; });
+map.on("idle", () => { status.hidden = true; });
+map.on("error", e => {
+  status.hidden = false;
+  status.textContent = "Map error: " + ((e.error && e.error.message) || "unknown");
+});
+
+function arrowImage() {
+  const s = 24, c = document.createElement("canvas");
+  c.width = c.height = s;
+  const g = c.getContext("2d");
+  g.fillStyle = "#16232e"; g.strokeStyle = "#ffffff"; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(5, 5); g.lineTo(19, 12); g.lineTo(5, 19); g.lineTo(9, 12); g.closePath();
+  g.stroke(); g.fill();
+  return g.getImageData(0, 0, s, s);
+}
+
+const clickable = [];
+
+map.once("style.load", () => {
+  map.addImage("arrow", arrowImage(), { pixelRatio: 2 });
+  const groups = {};
+  DATA.layers.forEach((layer, n) => {
+    const src = "src" + n, ids = [];
+    map.addSource(src, { type: "geojson", data: { type: "FeatureCollection", features: layer.features } });
+    const colors = colorsFor(layer);
+    const color = colors
+      ? ["match", ["to-string", ["get", layer.color_by]], ...Object.entries(colors).flat(), "#555f69"]
+      : (layer.group === "previous step" ? "#7d8790" : "#d9621a");
+    const vis = layer.visible ? "visible" : "none";
+
+    if (layer.kind === "line") {
+      ids.push(src + "-case");
+      map.addLayer({ id: src + "-case", type: "line", source: src, layout: { visibility: vis, "line-cap": "round" },
+                     paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 2.5, 18, 9] } });
+      ids.push(src + "-line");
+      const paint = { "line-color": color, "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1.2, 18, 5] };
+      map.addLayer({ id: src + "-line", type: "line", source: src, layout: { visibility: vis, "line-cap": "round" }, paint });
+      if (layer.dashed_if) {
+        // dashes cannot be data-driven: draw dashed features as a separate layer on top
+        map.setFilter(src + "-line", ["!=", ["get", layer.dashed_if], true]);
+        ids.push(src + "-dash");
+        map.addLayer({ id: src + "-dash", type: "line", source: src, filter: ["==", ["get", layer.dashed_if], true],
+                       layout: { visibility: vis }, paint: { ...paint, "line-dasharray": [2, 1.5] } });
+      }
+      if (layer.arrows) {
+        ids.push(src + "-arrows");
+        map.addLayer({ id: src + "-arrows", type: "symbol", source: src, minzoom: 15,
+                       layout: { visibility: vis, "symbol-placement": "line", "symbol-spacing": 80,
+                                 "icon-image": "arrow", "icon-allow-overlap": true, "icon-rotation-alignment": "map" } });
+      }
+    } else if (layer.kind === "point") {
+      ids.push(src + "-pt");
+      map.addLayer({ id: src + "-pt", type: "circle", source: src, layout: { visibility: vis },
+                     paint: { "circle-color": color, "circle-stroke-color": "#ffffff", "circle-stroke-width": 1.5,
+                              "circle-radius": ["interpolate", ["linear"], ["zoom"], 12, 3, 18, 7] } });
+    } else {
+      ids.push(src + "-fill", src + "-edge");
+      map.addLayer({ id: src + "-fill", type: "fill", source: src, layout: { visibility: vis },
+                     paint: { "fill-color": color, "fill-opacity": 0.35 } });
+      map.addLayer({ id: src + "-edge", type: "line", source: src, layout: { visibility: vis },
+                     paint: { "line-color": color, "line-width": 1.5 } });
+    }
+    ids.filter(id => !id.endsWith("-case") && !id.endsWith("-arrows")).forEach(id => clickable.push([id, layer.name]));
+
+    // panel entry
+    if (!groups[layer.group]) {
+      const fs = el("fieldset");
+      fs.appendChild(el("legend", {}, layer.group === "this step" ? "This step" : "Previous step"));
+      document.getElementById("groups").appendChild(fs);
+      groups[layer.group] = fs;
+    }
+    const row = el("div", { class: "layer" });
+    const label = el("label");
+    const box = el("input", { type: "checkbox" });
+    box.checked = layer.visible;
+    box.addEventListener("change", () => ids.forEach(id => map.setLayoutProperty(id, "visibility", box.checked ? "visible" : "none")));
+    label.append(box, el("span", {}, layer.name), el("span", { class: "count" }, layer.features.length.toLocaleString()));
+    row.appendChild(label);
+    if (colors) {
+      const ul = el("ul", { class: "keys", "aria-label": layer.name + " colours by " + layer.color_by });
+      for (const [v, c] of Object.entries(colors)) {
+        const li = el("li");
+        const sw = el("span", { class: "sw" + (layer.kind === "point" ? " dot" : "") });
+        sw.style.background = c;
+        li.append(sw, el("span", {}, v));
+        ul.appendChild(li);
+      }
+      row.appendChild(ul);
+    }
+    if (layer.dashed_if) row.appendChild(el("p", { class: "sub" }, "Dashed: " + layer.dashed_if));
+    groups[layer.group].appendChild(row);
+  });
+
+  for (const [id, name] of clickable) {
+    map.on("click", id, e => showProps(e, name));
+    map.on("mouseenter", id, () => { map.getCanvas().style.cursor = "pointer"; });
+    map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; });
+  }
+});
+
+let popup = null;
+function showProps(e, layerName) {
+  const f = e.features[0];
+  const table = el("table", { class: "props" });
+  table.appendChild(el("caption", {}, layerName));
+  for (const [k, v] of Object.entries(f.properties)) {
+    const tr = el("tr");
+    tr.append(el("th", { scope: "row" }, k), el("td", {}, v === null || v === undefined ? "—" : String(v)));
+    table.appendChild(tr);
+  }
+  if (popup) popup.remove();
+  popup = new maplibregl.Popup({ maxWidth: "24rem" }).setLngLat(e.lngLat).setDOMContent(table).addTo(map);
+}
+
+const toggle = document.getElementById("toggle");
+function setPanel(open) {
+  document.body.classList.toggle("collapsed", !open);
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.textContent = open ? "Hide panel" : "Show panel";
+}
+toggle.addEventListener("click", () => setPanel(document.body.classList.contains("collapsed")));
+
+function setBase(which) {
+  map.setLayoutProperty("base-osm", "visibility", which === "osm" ? "visible" : "none");
+  map.setLayoutProperty("base-sat", "visibility", which === "sat" ? "visible" : "none");
+  document.querySelector(`input[name=base][value=${which}]`).checked = true;
+}
+document.querySelectorAll("input[name=base]").forEach(r => r.addEventListener("change", () => setBase(r.value)));
+
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.altKey || e.metaKey || e.target.matches("input[type=text], textarea")) return;
+  if (e.key === "l" || e.key === "L") setPanel(document.body.classList.contains("collapsed"));
+  else if (e.key === "s" || e.key === "S") setBase(document.querySelector("input[name=base]:checked").value === "osm" ? "sat" : "osm");
+  else if (e.key === "Escape" && popup) { popup.remove(); popup = null; }
+});
+</script>
+</body>
+</html>

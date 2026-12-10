@@ -39,6 +39,7 @@ from pune_twin import geoparquet  # noqa: E402
 from pune_twin import config  # noqa: E402
 from pune_twin.config import AREAS, RAW_DIR, BBox, load  # noqa: E402
 from pune_twin.crs import _to_utm  # noqa: E402
+from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 
 # highway values that belong to the pedestrian graph rather than the road graph
 PED_HIGHWAYS = {"footway", "path", "pedestrian", "steps", "corridor", "elevator", "bridleway", "cycleway"}
@@ -236,16 +237,53 @@ def run(pbf: Path, out_dir: Path, bbox: BBox | None = None, buffer_m: float | No
     return counts
 
 
+def write_stage_preview(stage_dir: Path, out: Path, title: str, bbox: BBox) -> Path:
+    """Staged roads coloured by highway class, plus the via nodes of turn restrictions."""
+    rows = pq.read_table(stage_dir / "roads.parquet").to_pylist()
+    feats = []
+    for r in rows:
+        tags = json.loads(r["tags"])
+        feats.append({"geometry": r["geometry"], "osm_id": r["osm_id"], **tags,
+                      "nodes": len(r["node_ids"])})
+    node_xy: dict[int, tuple[float, float]] = {}
+    for r in rows:
+        for nid, xy in zip(r["node_ids"], shp_wkb.loads(r["geometry"]).coords):
+            node_xy[nid] = xy
+    vias, missing = [], 0
+    for r in pq.read_table(stage_dir / "restrictions.parquet").to_pylist():
+        if r["via_node"] in node_xy:
+            vias.append({"geometry": shp_wkb.dumps(Point(node_xy[r["via_node"]])),
+                         "relation_id": r["relation_id"], "restriction": r["restriction"],
+                         "from_way": r["from_way"], "to_way": r["to_way"], "incomplete": r["incomplete"]})
+        elif r["via_node"] is not None:
+            missing += 1
+    layers = [PreviewLayer("roads", "line", to_features(feats), color_by="highway"),
+              PreviewLayer("turn restriction via nodes", "point", to_features(vias), color_by="restriction")]
+    warnings = [f"{len(rows):,} road ways staged (area plus clip buffer)."]
+    if missing:
+        warnings.append(f"{missing:,} restrictions elsewhere in the source file are outside this area (s03 drops them).")
+    return write_preview(out, title, layers, bbox, warnings)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="region")
     ap.add_argument("--pbf", type=Path, default=RAW_DIR / "osm" / "region-source.osm.pbf")
     ap.add_argument("--out", type=Path, default=None, help="default: data/<area>/stage")
+    ap.add_argument("--preview", action="store_true", help="write data/<area>/preview/00_stage.html")
+    ap.add_argument("--no-open", action="store_true", help="write the preview but do not serve or open it")
     args = ap.parse_args(argv)
     if not args.pbf.exists():
         sys.exit(f"{args.pbf} not found. Run: python -m scripts.s00_fetch")
     out = args.out or config.area_dir(args.area) / "stage"
-    run(args.pbf, out, bbox=load().areas[args.area])
+    bbox = load().areas[args.area]
+    run(args.pbf, out, bbox=bbox)
+    if args.preview:
+        page = write_stage_preview(out, config.area_dir(args.area) / "preview" / "00_stage.html",
+                                   f"Step 0: staged roads ({args.area})", bbox)
+        print(f"Preview written: {page}")
+        if not args.no_open:
+            serve(page)
 
 
 if __name__ == "__main__":
