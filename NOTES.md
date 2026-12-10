@@ -30,7 +30,13 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
   ["pipeline"]` (flat-layout discovery failed on `config` + `pipeline`). Baseline: 7 tests pass.
   No `data/` yet: s00/s01 never run on this machine.
 
+- 2026-12-10: s03_roads design: docs/superpowers/specs/2026-12-10-s03-roads-design.md (awaiting approval).
+  User wants every step run on the pilot area and shown as a browser map page before moving on.
+
 ## Decisions
+
+- Pilot area (user's choice): Shivajinagar, FC Road, Ganeshkhind, Aundh, Baner. bbox lon 73.765-73.862, lat 18.505-18.572.
+- Step check = single-file HTML map page (MapLibre, OSM + satellite base), user inspects, then commit.
 
 - Pipeline: Python 3.11+, pyosmium, shapely 2, pyarrow GeoParquet, duckdb, rasterio.
 - Chunks: 500 m squares aligned to the UTM grid, key = `crs.chunk_key(e, n)`.
