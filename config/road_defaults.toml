@@ -1,0 +1,57 @@
+# Starting estimates, unverified. Edit to match Pune.
+# Used only where OSM has no tag; every value taken from here is marked src = "default".
+# lanes_per_dir: lanes in each direction (one-way roads: lanes total)
+# speed_kmh:     free-flow speed limit
+# lane_width_m:  carriageway lane width; untagged width = lanes in both directions x this
+
+[motorway]
+lanes_per_dir = 3
+speed_kmh = 80
+lane_width_m = 3.5
+
+[trunk]
+lanes_per_dir = 2
+speed_kmh = 60
+lane_width_m = 3.5
+
+[primary]
+lanes_per_dir = 2
+speed_kmh = 50
+lane_width_m = 3.5
+
+[secondary]
+lanes_per_dir = 1
+speed_kmh = 40
+lane_width_m = 3.25
+
+[tertiary]
+lanes_per_dir = 1
+speed_kmh = 30
+lane_width_m = 3.0
+
+[unclassified]
+lanes_per_dir = 1
+speed_kmh = 30
+lane_width_m = 3.0
+
+[residential]
+lanes_per_dir = 1
+speed_kmh = 25
+lane_width_m = 3.0
+
+[living_street]
+lanes_per_dir = 1
+speed_kmh = 10
+lane_width_m = 2.75
+
+[service]
+lanes_per_dir = 1
+speed_kmh = 15
+lane_width_m = 2.75
+
+[track]
+lanes_per_dir = 1
+speed_kmh = 15
+lane_width_m = 2.5
+
+# *_link slip roads: 1 lane, 30 km/h, parent's lane width (filled in by the loader)

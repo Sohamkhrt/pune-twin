@@ -4,6 +4,7 @@
 
 Steps (run up to --step):
     1  split ways at junctions into directed links, cut at the area edge
+    2  lanes, speed, width and structure per link, defaults from config/road_defaults.toml
 
 Output (data/<area>/roads/):
     nodes.parquet   link end nodes: junctions, way ends, area-edge cut points (Point)
@@ -28,10 +29,11 @@ from pune_twin import config, geoparquet  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.crs import lonlat_to_utm  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
+from pune_twin.roads import attrs  # noqa: E402
 from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
 from pune_twin.roads.topology import build_links  # noqa: E402
 
-STEPS = {1: "01_links"}
+STEPS = {1: "01_links", 2: "02_attrs"}
 
 
 def area_polygon(b: BBox, n: int = 20) -> Polygon:
@@ -48,8 +50,8 @@ def area_polygon(b: BBox, n: int = 20) -> Polygon:
     return Polygon([lonlat_to_utm(lon, lat) for lon, lat in ring])
 
 
-def link_rows(links: list[Link]) -> dict[str, list]:
-    return {
+def link_rows(links: list[Link], link_attrs: list[dict] | None = None) -> dict[str, list]:
+    rows = {
         "link_id": [l.link_id for l in links], "way_id": [l.way_id for l in links],
         "seg": [l.seg for l in links], "dir": [l.dir for l in links],
         "from_node": [l.from_node for l in links], "to_node": [l.to_node for l in links],
@@ -59,16 +61,22 @@ def link_rows(links: list[Link]) -> dict[str, list]:
         "highway": [l.tags.get("highway") for l in links],
         "name": [l.tags.get("name") for l in links],
     }
+    if link_attrs:
+        for k in link_attrs[0]:
+            if k not in rows:
+                rows[k] = [a[k] for a in link_attrs]
+    return rows
 
 
-def write_network(out: Path, links: list[Link], nodes: dict[int, NodeInfo], epsg: int) -> None:
+def write_network(out: Path, links: list[Link], nodes: dict[int, NodeInfo], epsg: int,
+                  link_attrs: list[dict] | None = None) -> None:
     ns = list(nodes.values())
     geoparquet.write(out / "nodes.parquet", {
         "node_id": pa.array([n.node_id for n in ns], pa.int64()),
         "degree": [n.degree for n in ns], "is_junction": [n.is_junction for n in ns],
         "is_boundary": [n.is_boundary for n in ns],
     }, [wkb.dumps(Point(n.x, n.y)) for n in ns], epsg, ["Point"])
-    geoparquet.write(out / "links.parquet", link_rows(links),
+    geoparquet.write(out / "links.parquet", link_rows(links, link_attrs),
                      [wkb.dumps(LineString(l.coords)) for l in links], epsg, ["LineString"])
 
 
@@ -98,6 +106,42 @@ def preview_step1(page: Path, links: list[Link], nodes: dict[int, NodeInfo], sta
     return write_preview(page, title, layers, bbox, warnings)
 
 
+def preview_step2(page: Path, links: list[Link], link_attrs: list[dict], bbox: BBox, title: str) -> Path:
+    rows = link_rows(links, link_attrs)
+    keys = [k for k in rows if k not in ("seg", "dir", "length_grid_m")]
+    main_f, minor_f, warn_rows = [], [], []
+    for i, l in enumerate(links):
+        f = {k: rows[k][i] for k in keys}
+        f["length_ground_m"] = round(f["length_ground_m"], 1)
+        f["guessed"] = "default" in (f["src_lanes"], f["src_speed_kmh"], f["src_width_m"])
+        f["geometry"] = wkb.dumps(LineString(l.coords))
+        (minor_f if l.is_minor else main_f).append(f)
+        if f["width_warning"] and l.dir == 1:
+            warn_rows.append(f)
+    total = len(links)
+    guessed = sum(1 for f in main_f + minor_f if f["guessed"])
+    by_src = Counter(a["src_lanes"] for a in link_attrs)
+    warnings = [
+        f"{guessed:,} of {total:,} links ({guessed / total:.0%}) use at least one default value (dashed).",
+        f"Lane counts: {by_src['osm']:,} from OSM, {by_src['derived']:,} derived, {by_src['default']:,} default.",
+        f"{len(warn_rows):,} roads have a width tag more than 30 % off lanes x lane width "
+        "(the tag is used; click to compare).",
+    ]
+    for f in sorted(warn_rows, key=lambda f: -f["width_m"])[:15]:
+        warnings.append(f"Width: {f['name'] or 'way ' + str(f['way_id'])}: tag {f['width_m']:g} m, "
+                        f"{f['lanes']} lane(s) each way at {f['lane_width_m']:g} m")
+    unknown = attrs.unknown_speeds()
+    if unknown:
+        warnings.append("Speed limits not understood (class default used): " + ", ".join(unknown[:20]))
+    layers = [
+        PreviewLayer("links, coloured by lanes per direction", "line", to_features(main_f),
+                     color_by="lanes", dashed_if="guessed", arrows=True),
+        PreviewLayer("minor links (service, track)", "line", to_features(minor_f),
+                     color_by="lanes", dashed_if="guessed", arrows=True, legend=False),
+    ]
+    return write_preview(page, title, layers, bbox, warnings)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
@@ -115,14 +159,26 @@ def main(argv: list[str] | None = None) -> None:
     t0 = time.time()
     ways = read_roads(stage)
     links, nodes = build_links(ways, area_polygon(bbox))
-    write_network(out, links, nodes, cfg.epsg)
+    link_attrs = None
+    if args.step >= 2:
+        defaults = attrs.load_defaults()
+        by_id = {w.way_id: w for w in ways}
+        link_attrs = [attrs.assign(l, by_id[l.way_id], defaults) for l in links]
+    write_network(out, links, nodes, cfg.epsg, link_attrs)
     print(f"Step 1: {len(ways):,} ways -> {len(links):,} links, {len(nodes):,} nodes "
           f"({sum(n.is_junction for n in nodes.values()):,} junctions, "
           f"{sum(n.is_boundary for n in nodes.values()):,} edge cuts) in {time.time() - t0:,.1f} s")
 
+    if link_attrs:
+        print(f"Step 2: attributes on {len(link_attrs):,} links, "
+              f"{sum(a['width_warning'] for a in link_attrs):,} width warnings")
+
     if args.preview:
-        page = preview_step1(base / "preview" / f"{STEPS[args.step]}.html", links, nodes, stage, bbox,
-                             f"Step 1: directed links ({args.area})")
+        page = base / "preview" / f"{STEPS[args.step]}.html"
+        if args.step == 1:
+            preview_step1(page, links, nodes, stage, bbox, f"Step 1: directed links ({args.area})")
+        else:
+            preview_step2(page, links, link_attrs, bbox, f"Step 2: lanes, speed and width ({args.area})")
         print(f"Preview written: {page}")
         if not args.no_open:
             serve(page)
