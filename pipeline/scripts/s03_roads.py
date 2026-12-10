@@ -6,6 +6,7 @@ Steps (run up to --step):
     1  split ways at junctions into directed links, cut at the area edge
     2  lanes, speed, width and structure per link, defaults from config/road_defaults.toml
     3  turn restrictions as banned link-to-link movements
+    4  merge nearby junction nodes into chowks, junction polygons, links cut back to them
 
 Output (data/<area>/roads/):
     nodes.parquet   link end nodes: junctions, way ends, area-edge cut points (Point)
@@ -32,12 +33,12 @@ from pune_twin import config, geoparquet  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.crs import lonlat_to_utm  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
-from pune_twin.roads import attrs  # noqa: E402
+from pune_twin.roads import attrs, junctions  # noqa: E402
 from pune_twin.roads.bans import Ban, build_bans  # noqa: E402
 from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
 from pune_twin.roads.topology import build_links  # noqa: E402
 
-STEPS = {1: "01_links", 2: "02_attrs", 3: "03_bans"}
+STEPS = {1: "01_links", 2: "02_attrs", 3: "03_bans", 4: "04_junctions"}
 
 
 def area_polygon(b: BBox, n: int = 20) -> Polygon:
@@ -73,14 +74,27 @@ def link_rows(links: list[Link], link_attrs: list[dict] | None = None) -> dict[s
 
 
 def write_network(out: Path, links: list[Link], nodes: dict[int, NodeInfo], epsg: int,
-                  link_attrs: list[dict] | None = None) -> None:
+                  link_attrs: list[dict] | None = None, clusters: dict[int, int] | None = None,
+                  link_extra: dict[str, list] | None = None) -> None:
     ns = list(nodes.values())
-    geoparquet.write(out / "nodes.parquet", {
+    node_cols = {
         "node_id": pa.array([n.node_id for n in ns], pa.int64()),
         "degree": [n.degree for n in ns], "is_junction": [n.is_junction for n in ns],
         "is_boundary": [n.is_boundary for n in ns],
-    }, [wkb.dumps(Point(n.x, n.y)) for n in ns], epsg, ["Point"])
-    geoparquet.write(out / "links.parquet", link_rows(links, link_attrs),
+    }
+    if clusters is not None:
+        node_cols["junction_id"] = pa.array([clusters[n.node_id] for n in ns], pa.int64())
+    geoparquet.write(out / "nodes.parquet", node_cols,
+                     [wkb.dumps(Point(n.x, n.y)) for n in ns], epsg, ["Point"])
+    rows = link_rows(links, link_attrs)
+    if link_extra:
+        rows.update({
+            "from_junction": pa.array(link_extra["from_junction"], pa.int64()),
+            "to_junction": pa.array(link_extra["to_junction"], pa.int64()),
+            "internal": link_extra["internal"],
+            "geometry_trimmed": pa.array(link_extra["geometry_trimmed"], pa.binary()),
+        })
+    geoparquet.write(out / "links.parquet", rows,
                      [wkb.dumps(LineString(l.coords)) for l in links], epsg, ["LineString"])
 
 
@@ -155,14 +169,66 @@ def ban_point(b: Ban, link_by_id: dict[int, Link]) -> Point:
     return Point(link_by_id[b.from_link].coords[-1])
 
 
-def write_bans(out: Path, bans: list[Ban], link_by_id: dict[int, Link], epsg: int) -> None:
-    geoparquet.write(out / "turn_bans.parquet", {
+def write_bans(out: Path, bans: list[Ban], link_by_id: dict[int, Link], epsg: int,
+               clusters: dict[int, int] | None = None) -> None:
+    cols = {
         "relation_id": [b.relation_id for b in bans], "kind": [b.kind for b in bans],
         "from_link": pa.array([b.from_link for b in bans], pa.int64()),
         "via_node": pa.array([b.via_node for b in bans], pa.int64()),
         "via_links": pa.array([b.via_links for b in bans], pa.list_(pa.int64())),
         "to_link": pa.array([b.to_link for b in bans], pa.int64()),
-    }, [wkb.dumps(ban_point(b, link_by_id)) for b in bans], epsg, ["Point"])
+    }
+    if clusters is not None:
+        cols["via_junction"] = pa.array(
+            [clusters[b.via_node if b.via_node is not None else link_by_id[b.via_links[0]].from_node]
+             for b in bans], pa.int64())
+    geoparquet.write(out / "turn_bans.parquet", cols,
+                     [wkb.dumps(ban_point(b, link_by_id)) for b in bans], epsg, ["Point"])
+
+
+def write_junctions(out: Path, polys: dict, clusters: dict[int, int], epsg: int) -> None:
+    size = Counter(clusters.values())
+    ids = sorted(polys)
+    geoparquet.write(out / "junctions.parquet", {
+        "junction_id": pa.array(ids, pa.int64()), "nodes": [size[j] for j in ids],
+        "area_m2": [round(polys[j].area, 1) for j in ids],
+    }, [wkb.dumps(polys[j]) for j in ids], epsg, ["Polygon"])
+
+
+def preview_step4(page: Path, links: list[Link], extra: dict[str, list], polys: dict,
+                  clusters: dict[int, int], bbox: BBox, title: str) -> Path:
+    size = Counter(clusters.values())
+    jf = [{"geometry": wkb.dumps(p), "junction_id": j, "nodes": size[j],
+           "kind": "chowk (merged nodes)" if size[j] > 1 else "single node",
+           "area_m2": round(p.area, 1)} for j, p in polys.items()]
+    roads, internal, seen = [], [], set()
+    for i, l in enumerate(links):
+        if (l.way_id, l.seg) in seen:
+            continue  # one drawing per road segment, either direction
+        seen.add((l.way_id, l.seg))
+        f = {"link_id": l.link_id, "name": l.tags.get("name"), "highway": l.tags.get("highway"),
+             "from_junction": extra["from_junction"][i], "to_junction": extra["to_junction"][i]}
+        if extra["internal"][i]:
+            internal.append({**f, "internal_flag": True, "geometry": wkb.dumps(LineString(l.coords))})
+        elif extra["geometry_trimmed"][i] is not None:
+            roads.append({**f, "geometry": extra["geometry_trimmed"][i]})
+    big = sorted((f for f in jf if f["nodes"] > 1), key=lambda f: -f["nodes"])
+    warnings = [
+        f"{len(polys):,} junction shapes; {len(big):,} chowks merged from 2 or more nodes "
+        f"(merge distance from config/region.toml).",
+        f"{len(internal):,} short internal links inside chowks (dotted, grey) are skipped "
+        "when routing between junctions.",
+        "Roads are drawn cut back to the junction edges; toggle 'road centrelines' to compare.",
+    ]
+    layers = [
+        PreviewLayer("junction shapes", "fill", to_features(jf), color_by="kind"),
+        PreviewLayer("roads cut back to junctions", "line", to_features(roads), color_by="highway", legend=False),
+        PreviewLayer("internal links inside chowks", "line", to_features(internal), dashed_if="internal_flag"),
+        PreviewLayer("road centrelines", "line",
+                     to_features([{"geometry": wkb.dumps(LineString(l.coords)), "link_id": l.link_id}
+                                  for l in links if l.dir == 1]), visible=False, group="previous step"),
+    ]
+    return write_preview(page, title, layers, bbox, warnings)
 
 
 def ban_path(b: Ban, link_by_id: dict[int, Link]) -> LineString:
@@ -226,27 +292,42 @@ def main(argv: list[str] | None = None) -> None:
     t0 = time.time()
     ways = read_roads(stage)
     links, nodes = build_links(ways, area_polygon(bbox))
+    link_by_id = {l.link_id: l for l in links}
+    print(f"Step 1: {len(ways):,} ways -> {len(links):,} links, {len(nodes):,} nodes "
+          f"({sum(n.is_junction for n in nodes.values()):,} junctions, "
+          f"{sum(n.is_boundary for n in nodes.values()):,} edge cuts)")
+
     link_attrs = None
     if args.step >= 2:
         defaults = attrs.load_defaults()
         by_id = {w.way_id: w for w in ways}
         link_attrs = [attrs.assign(l, by_id[l.way_id], defaults) for l in links]
-    write_network(out, links, nodes, cfg.epsg, link_attrs)
-    link_by_id = {l.link_id: l for l in links}
+        print(f"Step 2: attributes on {len(link_attrs):,} links, "
+              f"{sum(a['width_warning'] for a in link_attrs):,} width warnings")
+
     bans, ban_warnings = [], []
     if args.step >= 3:
         restrictions = pq.read_table(stage / "restrictions.parquet").to_pylist()
         bans, ban_warnings = build_bans(restrictions, links)
-        write_bans(out, bans, link_by_id, cfg.epsg)
         print(f"Step 3: {len(restrictions):,} restrictions -> {len(bans):,} banned movements, "
               f"{len(ban_warnings):,} skipped")
-    print(f"Step 1: {len(ways):,} ways -> {len(links):,} links, {len(nodes):,} nodes "
-          f"({sum(n.is_junction for n in nodes.values()):,} junctions, "
-          f"{sum(n.is_boundary for n in nodes.values()):,} edge cuts) in {time.time() - t0:,.1f} s")
 
-    if link_attrs:
-        print(f"Step 2: attributes on {len(link_attrs):,} links, "
-              f"{sum(a['width_warning'] for a in link_attrs):,} width warnings")
+    clusters, polys, link_extra = None, {}, None
+    if args.step >= 4:
+        clusters = junctions.cluster(nodes, links, cfg.junction_merge_m)
+        widths = {l.link_id: a["width_m"] for l, a in zip(links, link_attrs)}
+        polys, trimmed = junctions.shapes(clusters, nodes, links, widths)
+        link_extra = junctions.annotate(links, clusters, trimmed)
+        merged = sum(1 for j in polys if sum(1 for v in clusters.values() if v == j) > 1)
+        print(f"Step 4: {len(polys):,} junction shapes, {merged:,} of them merged from several nodes, "
+              f"{sum(link_extra['internal']):,} internal links")
+
+    write_network(out, links, nodes, cfg.epsg, link_attrs, clusters, link_extra)
+    if args.step >= 3:
+        write_bans(out, bans, link_by_id, cfg.epsg, clusters)
+    if args.step >= 4:
+        write_junctions(out, polys, clusters, cfg.epsg)
+    print(f"Wrote {out} in {time.time() - t0:,.1f} s")
 
     if args.preview:
         page = base / "preview" / f"{STEPS[args.step]}.html"
@@ -254,8 +335,10 @@ def main(argv: list[str] | None = None) -> None:
             preview_step1(page, links, nodes, stage, bbox, f"Step 1: directed links ({args.area})")
         elif args.step == 2:
             preview_step2(page, links, link_attrs, bbox, f"Step 2: lanes, speed and width ({args.area})")
-        else:
+        elif args.step == 3:
             preview_step3(page, bans, ban_warnings, link_by_id, bbox, f"Step 3: turn restrictions ({args.area})")
+        else:
+            preview_step4(page, links, link_extra, polys, clusters, bbox, f"Step 4: junctions ({args.area})")
         print(f"Preview written: {page}")
         if not args.no_open:
             serve(page)
