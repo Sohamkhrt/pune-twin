@@ -1,0 +1,31 @@
+# Pune Metropolitan Region digital twin: region and world settings.
+# Every stored coordinate downstream of stage 02 is EPSG:32643 metres.
+
+[crs]
+epsg = 32643                 # WGS 84 / UTM zone 43N
+# Scene coordinates = UTM minus this origin (keeps float32 error tiny on the GPU).
+origin_easting = 350000.0
+origin_northing = 2030000.0
+
+[region]
+name = "Pune Metropolitan Region (PMC + PCMC + Hinjawadi + cantonments)"
+# Working bounding box in WGS84 (lon/lat). Generous on purpose: it covers
+# PMC, PCMC, Hinjawadi Phases 1-3, Pune / Khadki / Dehu Road cantonments,
+# Katraj ghat and Chandni Chowk plus a buffer. Replace with an exact
+# polygon (config/region.geojson) once drawn; the polygon wins if present.
+min_lon = 73.60
+min_lat = 18.38
+max_lon = 74.10
+max_lat = 18.82
+
+[chunks]
+size_m = 500                 # R0 chunk edge length in metres
+lod_group_sizes_m = [500, 1000, 2000, 4000]   # R0..R3
+
+[sources]
+# Geofabrik splits India into zones; Maharashtra is in the western zone.
+# If the URL ever 404s, use the whole-India file as a fallback.
+osm_url = "https://download.geofabrik.de/asia/india/western-zone-latest.osm.pbf"
+osm_fallback_url = "https://download.geofabrik.de/asia/india-latest.osm.pbf"
+# Copernicus GLO-30 (30 m surface model). Public, no AWS account needed.
+dem_url_template = "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_{lat}_00_{lon}_00_DEM/Copernicus_DSM_COG_10_{lat}_00_{lon}_00_DEM.tif"
