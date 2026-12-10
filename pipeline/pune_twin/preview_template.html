@@ -197,9 +197,13 @@ map.once("style.load", () => {
     if (layer.kind === "line") {
       ids.push(src + "-case");
       map.addLayer({ id: src + "-case", type: "line", source: src, layout: { visibility: vis, "line-cap": "round" },
-                     paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 2.5, 18, 9] } });
+                     paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 2.5, 18, 9],
+                              ...(layer.arrows ? { "line-offset": ["interpolate", ["linear"], ["zoom"], 14, 0, 18, -4] } : {}) } });
       ids.push(src + "-line");
       const paint = { "line-color": color, "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1.2, 18, 5] };
+      // directed links: each direction sits on its own side, like traffic in India drives on the left
+      // of the centreline (MapLibre offsets to the right of line direction, so use a negative offset)
+      if (layer.arrows) paint["line-offset"] = ["interpolate", ["linear"], ["zoom"], 14, 0, 18, -4];
       map.addLayer({ id: src + "-line", type: "line", source: src, layout: { visibility: vis, "line-cap": "round" }, paint });
       if (layer.dashed_if) {
         // dashes cannot be data-driven: draw dashed features as a separate layer on top
@@ -212,7 +216,8 @@ map.once("style.load", () => {
         ids.push(src + "-arrows");
         map.addLayer({ id: src + "-arrows", type: "symbol", source: src, minzoom: 15,
                        layout: { visibility: vis, "symbol-placement": "line", "symbol-spacing": 80,
-                                 "icon-image": "arrow", "icon-allow-overlap": true, "icon-rotation-alignment": "map" } });
+                                 "icon-image": "arrow", "icon-allow-overlap": true, "icon-rotation-alignment": "map",
+                                 "icon-offset": [0, -8] } });
       }
     } else if (layer.kind === "point") {
       ids.push(src + "-pt");
@@ -242,7 +247,7 @@ map.once("style.load", () => {
     box.addEventListener("change", () => ids.forEach(id => map.setLayoutProperty(id, "visibility", box.checked ? "visible" : "none")));
     label.append(box, el("span", {}, layer.name), el("span", { class: "count" }, layer.features.length.toLocaleString()));
     row.appendChild(label);
-    if (colors) {
+    if (colors && layer.legend) {
       const ul = el("ul", { class: "keys", "aria-label": layer.name + " colours by " + layer.color_by });
       for (const [v, c] of Object.entries(colors)) {
         const li = el("li");

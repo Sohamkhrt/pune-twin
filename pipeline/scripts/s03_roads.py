@@ -1,0 +1,132 @@
+"""Stage 03: build the directed road network from the staged OSM roads.
+
+    python -m scripts.s03_roads --area pilot --step 1 --preview
+
+Steps (run up to --step):
+    1  split ways at junctions into directed links, cut at the area edge
+
+Output (data/<area>/roads/):
+    nodes.parquet   link end nodes: junctions, way ends, area-edge cut points (Point)
+    links.parquet   one row per direction of travel per way segment (LineString)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from shapely import wkb
+from shapely.geometry import LineString, Point, Polygon
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pune_twin import config, geoparquet  # noqa: E402
+from pune_twin.config import AREAS, BBox, load  # noqa: E402
+from pune_twin.crs import lonlat_to_utm  # noqa: E402
+from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
+from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
+from pune_twin.roads.topology import build_links  # noqa: E402
+
+STEPS = {1: "01_links"}
+
+
+def area_polygon(b: BBox, n: int = 20) -> Polygon:
+    """The lon/lat box as a polygon in EPSG:32643, edges densified so they stay true."""
+    ring = []
+    for i in range(n):
+        ring.append((b.min_lon + (b.max_lon - b.min_lon) * i / n, b.min_lat))
+    for i in range(n):
+        ring.append((b.max_lon, b.min_lat + (b.max_lat - b.min_lat) * i / n))
+    for i in range(n):
+        ring.append((b.max_lon - (b.max_lon - b.min_lon) * i / n, b.max_lat))
+    for i in range(n):
+        ring.append((b.min_lon, b.max_lat - (b.max_lat - b.min_lat) * i / n))
+    return Polygon([lonlat_to_utm(lon, lat) for lon, lat in ring])
+
+
+def link_rows(links: list[Link]) -> dict[str, list]:
+    return {
+        "link_id": [l.link_id for l in links], "way_id": [l.way_id for l in links],
+        "seg": [l.seg for l in links], "dir": [l.dir for l in links],
+        "from_node": [l.from_node for l in links], "to_node": [l.to_node for l in links],
+        "length_grid_m": [l.length_grid_m for l in links],
+        "length_ground_m": [l.length_ground_m for l in links],
+        "is_minor": [l.is_minor for l in links],
+        "highway": [l.tags.get("highway") for l in links],
+        "name": [l.tags.get("name") for l in links],
+    }
+
+
+def write_network(out: Path, links: list[Link], nodes: dict[int, NodeInfo], epsg: int) -> None:
+    ns = list(nodes.values())
+    geoparquet.write(out / "nodes.parquet", {
+        "node_id": pa.array([n.node_id for n in ns], pa.int64()),
+        "degree": [n.degree for n in ns], "is_junction": [n.is_junction for n in ns],
+        "is_boundary": [n.is_boundary for n in ns],
+    }, [wkb.dumps(Point(n.x, n.y)) for n in ns], epsg, ["Point"])
+    geoparquet.write(out / "links.parquet", link_rows(links),
+                     [wkb.dumps(LineString(l.coords)) for l in links], epsg, ["LineString"])
+
+
+def preview_step1(page: Path, links: list[Link], nodes: dict[int, NodeInfo], stage_dir: Path,
+                  bbox: BBox, title: str) -> Path:
+    rows = link_rows(links)
+    feats = [{**{k: rows[k][i] for k in rows}, "geometry": wkb.dumps(LineString(l.coords)),
+              "shade": str((l.link_id // 2) % 8)} for i, l in enumerate(links)]
+    special = [n for n in nodes.values() if n.is_junction or n.is_boundary]
+    pts = [{"geometry": wkb.dumps(Point(n.x, n.y)), "node_id": n.node_id, "degree": n.degree,
+            "kind": "area edge cut" if n.is_boundary else "junction"} for n in special]
+    staged = [{"geometry": r["geometry"], "osm_id": r["osm_id"], "highway": json.loads(r["tags"]).get("highway")}
+              for r in pq.read_table(stage_dir / "roads.parquet").to_pylist()]
+    per_seg = Counter((l.way_id, l.seg) for l in links)
+    segs, one_way = len(per_seg), sum(1 for c in per_seg.values() if c == 1)
+    layers = [
+        PreviewLayer("links", "line", to_features(feats), color_by="shade", arrows=True, legend=False),
+        PreviewLayer("junctions and area edge cuts", "point", to_features(pts), color_by="kind"),
+        PreviewLayer("staged roads", "line", to_features(staged), visible=False, group="previous step"),
+    ]
+    warnings = [
+        f"{len(links):,} directed links on {segs:,} road segments; "
+        f"{one_way:,} segments are one-way.",
+        "Each direction is drawn on its own side (left-hand traffic); zoom in past 15 for arrows.",
+        "Neighbouring segments get different shades, so a colour change marks a split.",
+    ]
+    return write_preview(page, title, layers, bbox, warnings)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--area", choices=AREAS, default="pilot")
+    ap.add_argument("--step", type=int, choices=sorted(STEPS), default=max(STEPS))
+    ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--no-open", action="store_true", help="write the preview but do not serve it")
+    args = ap.parse_args(argv)
+    cfg = load()
+    bbox = cfg.areas[args.area]
+    base = config.area_dir(args.area)
+    stage, out = base / "stage", base / "roads"
+    if not (stage / "roads.parquet").exists():
+        sys.exit(f"{stage / 'roads.parquet'} not found. Run: python -m scripts.s01_stage --area {args.area}")
+
+    t0 = time.time()
+    ways = read_roads(stage)
+    links, nodes = build_links(ways, area_polygon(bbox))
+    write_network(out, links, nodes, cfg.epsg)
+    print(f"Step 1: {len(ways):,} ways -> {len(links):,} links, {len(nodes):,} nodes "
+          f"({sum(n.is_junction for n in nodes.values()):,} junctions, "
+          f"{sum(n.is_boundary for n in nodes.values()):,} edge cuts) in {time.time() - t0:,.1f} s")
+
+    if args.preview:
+        page = preview_step1(base / "preview" / f"{STEPS[args.step]}.html", links, nodes, stage, bbox,
+                             f"Step 1: directed links ({args.area})")
+        print(f"Preview written: {page}")
+        if not args.no_open:
+            serve(page)
+
+
+if __name__ == "__main__":
+    main()

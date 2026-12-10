@@ -42,7 +42,8 @@ class PreviewLayer:
     dashed_if: str | None = None     # boolean property: true draws the line dashed
     visible: bool = True
     group: str = "this step"         # "this step" or "previous step"
-    arrows: bool = False             # draw direction arrows along lines
+    arrows: bool = False             # direction arrows; lines drawn offset to their right side
+    legend: bool = True              # list color_by values in the panel
 
 
 def to_features(rows: list[dict], geom_key: str = "geometry", props: list[str] | None = None,
