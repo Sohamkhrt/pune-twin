@@ -28,13 +28,16 @@ from pathlib import Path
 
 import osmium
 import osmium.filter
+import pyarrow as pa
+import pyarrow.parquet as pq
 from shapely import wkb as shp_wkb
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 import shapely
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import geoparquet  # noqa: E402
-from pune_twin.config import RAW_DIR, STAGE_DIR, load  # noqa: E402
+from pune_twin import config  # noqa: E402
+from pune_twin.config import AREAS, RAW_DIR, BBox, load  # noqa: E402
 from pune_twin.crs import _to_utm  # noqa: E402
 
 # highway values that belong to the pedestrian graph rather than the road graph
@@ -54,7 +57,8 @@ LANDUSE_KEYS = ("landuse", "amenity", "leisure", "military", "aeroway")
 
 
 class Layer:
-    def __init__(self, geom_types: list[str]):
+    def __init__(self, geom_types: list[str], with_nodes: bool = False):
+        self.node_ids: list[list[int]] | None = [] if with_nodes else None
         self.ids: list[int] = []
         self.kind: list[str] = []
         self.tags: list[str] = []
@@ -63,7 +67,9 @@ class Layer:
         self.minx = self.miny = float("inf")
         self.maxx = self.maxy = float("-inf")
 
-    def add(self, osm_id: int, kind: str, tags: dict, geom) -> None:
+    def add(self, osm_id: int, kind: str, tags: dict, geom, node_ids: list[int] | None = None) -> None:
+        if self.node_ids is not None:
+            self.node_ids.append(node_ids or [])
         self.ids.append(osm_id)
         self.kind.append(kind)
         self.tags.append(json.dumps(tags, ensure_ascii=False, separators=(",", ":")))
@@ -74,8 +80,39 @@ class Layer:
 
     def write(self, path: Path, epsg: int) -> int:
         bbox = (self.minx, self.miny, self.maxx, self.maxy) if self.ids else None
-        return geoparquet.write(path, {"osm_id": self.ids, "osm_type": self.kind, "tags": self.tags},
-                                self.geom, epsg, self.geom_types, bbox)
+        cols = {"osm_id": self.ids, "osm_type": self.kind, "tags": self.tags}
+        if self.node_ids is not None:
+            cols["node_ids"] = pa.array(self.node_ids, type=pa.list_(pa.int64()))
+        return geoparquet.write(path, cols, self.geom, epsg, self.geom_types, bbox)
+
+
+RESTRICTION_SCHEMA = pa.schema([
+    ("relation_id", pa.int64()), ("restriction", pa.string()), ("from_way", pa.int64()),
+    ("via_node", pa.int64()), ("via_ways", pa.list_(pa.int64())), ("to_way", pa.int64()),
+    ("incomplete", pa.bool_()), ("tags", pa.string()),
+])
+
+
+def restriction_row(rel_id: int, tags: dict, members) -> dict:
+    """One turn-restriction relation as a row. `incomplete` when from, via or to is missing."""
+    from_way = to_way = via_node = None
+    via_ways: list[int] = []
+    for m in members:
+        if m.role == "from" and m.type == "w":
+            from_way = m.ref
+        elif m.role == "to" and m.type == "w":
+            to_way = m.ref
+        elif m.role == "via" and m.type == "n":
+            via_node = m.ref
+        elif m.role == "via" and m.type == "w":
+            via_ways.append(m.ref)
+    kind = tags.get("restriction") or tags.get("restriction:motorcar")
+    return {
+        "relation_id": rel_id, "restriction": kind, "from_way": from_way,
+        "via_node": via_node, "via_ways": via_ways or None, "to_way": to_way,
+        "incomplete": from_way is None or to_way is None or (via_node is None and not via_ways),
+        "tags": json.dumps(tags, ensure_ascii=False, separators=(",", ":")),
+    }
 
 
 def is_control(tags: dict) -> bool:
@@ -86,16 +123,20 @@ def is_control(tags: dict) -> bool:
     return False
 
 
-def run(pbf: Path, out_dir: Path) -> dict[str, int]:
+def run(pbf: Path, out_dir: Path, bbox: BBox | None = None, buffer_m: float | None = None) -> dict[str, int]:
+    """Stage `pbf` into `out_dir`. bbox None = region box; buffer_m None = config clip buffer.
+    Ways and nodes are kept when any node lies inside bbox grown by buffer_m."""
     cfg = load()
-    bbox = cfg.bbox
+    bbox = bbox or cfg.bbox
+    clip = bbox.grown(cfg.clip_buffer_m if buffer_m is None else buffer_m)
+    restrictions: list[dict] = []
     to_utm = _to_utm(cfg.epsg).transform
 
     def proj(geom):
         return shapely.transform(geom, lambda x, y: to_utm(x, y), interleaved=False)
 
     layers = {
-        "roads": Layer(["LineString"]),
+        "roads": Layer(["LineString"], with_nodes=True),
         "peds": Layer(["LineString"]),
         "buildings": Layer(["Polygon", "MultiPolygon"]),
         "control": Layer(["Point"]),
@@ -103,7 +144,7 @@ def run(pbf: Path, out_dir: Path) -> dict[str, int]:
         "landuse": Layer(["Polygon", "MultiPolygon"]),
     }
     keys = ("highway", "building", "building:part", "railway", "barrier", "traffic_calming",
-            "crossing", "public_transport", "entrance", "footway", "sidewalk") + LANDUSE_KEYS
+            "crossing", "public_transport", "entrance", "footway", "sidewalk", "restriction", "restriction:motorcar") + LANDUSE_KEYS
     fp = (osmium.FileProcessor(str(pbf))
           .with_locations()
           .with_areas()
@@ -119,7 +160,7 @@ def run(pbf: Path, out_dir: Path) -> dict[str, int]:
 
         if obj.is_node():
             loc = obj.location
-            if loc.valid() and bbox.contains(loc.lon, loc.lat) and is_control(tags):
+            if loc.valid() and clip.contains(loc.lon, loc.lat) and is_control(tags):
                 layers["control"].add(obj.id, "node", tags, proj(Point(loc.lon, loc.lat)))
             continue
 
@@ -128,10 +169,14 @@ def run(pbf: Path, out_dir: Path) -> dict[str, int]:
             if len(nodes) < 2:
                 continue
             try:
-                # cheap reject before reading every node; a way crossing the edge is kept whole
-                if not any(bbox.contains(n.lon, n.lat) for n in (nodes[0], nodes[len(nodes) // 2], nodes[-1])):
-                    continue
                 coords = [(n.lon, n.lat) for n in nodes]
+            except osmium.InvalidLocationError:
+                continue
+            # keep the whole way if any node is inside the buffered area; s03 cuts at the true edge
+            if not any(clip.contains(lon, lat) for lon, lat in coords):
+                continue
+            try:
+                node_ids = [n.ref for n in nodes]
             except osmium.InvalidLocationError:
                 continue
             hw = tags.get("highway")
@@ -139,11 +184,17 @@ def run(pbf: Path, out_dir: Path) -> dict[str, int]:
             if hw and hw not in NON_NETWORK and not tags.get("area") == "yes":
                 line = line or proj(LineString(coords))
                 target = "peds" if hw in PED_HIGHWAYS else "roads"
-                layers[target].add(obj.id, "way", tags, line)
+                layers[target].add(obj.id, "way", tags, line, node_ids)
             rw = tags.get("railway")
             if rw in {"rail", "subway", "light_rail", "monorail", "narrow_gauge", "construction", "proposed"}:
                 line = line or proj(LineString(coords))
                 layers["rail"].add(obj.id, "way", tags, line)
+            continue
+
+        if obj.is_relation():
+            # restrictions are kept whatever the area: s03 drops those whose ways are absent
+            if tags.get("type") == "restriction":
+                restrictions.append(restriction_row(obj.id, tags, obj.members))
             continue
 
         if obj.is_area():
@@ -178,18 +229,23 @@ def run(pbf: Path, out_dir: Path) -> dict[str, int]:
     counts = {}
     for name, layer in layers.items():
         counts[name] = layer.write(out_dir / f"{name}.parquet", cfg.epsg)
+    pq.write_table(pa.Table.from_pylist(restrictions, schema=RESTRICTION_SCHEMA),
+                   out_dir / "restrictions.parquet", compression="zstd")
+    counts["restrictions"] = len(restrictions)
     print(f"Done in {time.time() - t0:,.0f} s: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()))
     return counts
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--area", choices=AREAS, default="region")
     ap.add_argument("--pbf", type=Path, default=RAW_DIR / "osm" / "region-source.osm.pbf")
-    ap.add_argument("--out", type=Path, default=STAGE_DIR)
-    args = ap.parse_args()
+    ap.add_argument("--out", type=Path, default=None, help="default: data/<area>/stage")
+    args = ap.parse_args(argv)
     if not args.pbf.exists():
         sys.exit(f"{args.pbf} not found. Run: python -m scripts.s00_fetch")
-    run(args.pbf, args.out)
+    out = args.out or config.area_dir(args.area) / "stage"
+    run(args.pbf, out, bbox=load().areas[args.area])
 
 
 if __name__ == "__main__":
