@@ -71,3 +71,16 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - Project origin: repo N 2030000, plan example says N 2020000. Repo value kept unless user says otherwise.
 - From plan: GTFS has shapes.txt? Any observed data? Browser vs desktop (plan assumes browser)? Priority corridors?
 - Exact region polygon (`config/region.geojson`) still to draw; bbox used for now.
+
+## 2026-12-11 resume point
+
+- s03-roads: code-review fixes committed (d8e000e), 129 tests pass, pilot re-staged (s01) and rerun.
+  Still TODO before merge into local main (user approved local merge, no push): /simplify, /security-review.
+- s04-control branch (stacked on s03-roads): 04_control built, spec
+  `docs/superpowers/specs/2026-12-11-s04-control-design.md`. Pilot: 3,135 control nodes -> 1,119 link
+  controls, 4 unattached; 78 mapped + 74 inferred signalised junctions; 164 controllers, 361 phases.
+  Previews 11-14 in data/pilot/preview. Not yet reviewed (/code-review, /simplify, /security-review).
+- Origin switch approved: set origin_northing = 2020000.0 in config/region.toml (+ README, NOTES,
+  extent test). Not done. Stored data is UTM, so no regeneration.
+- User approvals in effect: commit freely, self-approve designs, local merge only, no git push.
+- Flake seen once: test_s03_pilot_under_budget failed while the review agent was running; passes since.
