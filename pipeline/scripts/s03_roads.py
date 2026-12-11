@@ -41,6 +41,9 @@ from pune_twin.roads.model import Link, NodeInfo, read_roads  # noqa: E402
 from pune_twin.roads.topology import build_links  # noqa: E402
 
 STEPS = {1: "01_links", 2: "02_attrs", 3: "03_bans", 4: "04_junctions", 5: "05_lanes"}
+# files written only by the given step and later
+LATER_OUTPUTS = {2: ["coverage.parquet", "coverage.csv"], 3: ["turn_bans.parquet"],
+                 4: ["junctions.parquet"], 5: ["lanes.parquet", "kerbs.parquet", "stoplines.parquet"]}
 
 
 def area_polygon(b: BBox, n: int = 20) -> Polygon:
@@ -282,6 +285,9 @@ def build_markings(links: list[Link], link_attrs: list[dict], extra: dict[str, l
                    polys: dict) -> dict[str, list[dict]]:
     """Lane centrelines, kerbs and stop lines as row dicts with a shapely `geom`."""
     per_seg = Counter((l.way_id, l.seg) for l in links)
+    seg_lanes = Counter()   # lanes in both directions; the split need not be even
+    for l, a in zip(links, link_attrs):
+        seg_lanes[(l.way_id, l.seg)] += a["lanes"]
     out: dict[str, list[dict]] = {"lanes": [], "kerbs": [], "stoplines": []}
     kerbed = set()
     for i, l in enumerate(links):
@@ -290,7 +296,8 @@ def build_markings(links: list[Link], link_attrs: list[dict], extra: dict[str, l
             continue
         geom, a = wkb.loads(t), link_attrs[i]
         oneway = per_seg[(l.way_id, l.seg)] == 1
-        for k, lane in enumerate(lanes.lane_centrelines(geom, a["lanes"], a["lane_width_m"], oneway)):
+        total = seg_lanes[(l.way_id, l.seg)]
+        for k, lane in enumerate(lanes.lane_centrelines(geom, a["lanes"], a["lane_width_m"], oneway, total)):
             out["lanes"].append({"link_id": l.link_id, "lane_index": k, "is_minor": l.is_minor, "geom": lane})
         if (l.way_id, l.seg) not in kerbed:
             kerbed.add((l.way_id, l.seg))
@@ -298,7 +305,7 @@ def build_markings(links: list[Link], link_attrs: list[dict], extra: dict[str, l
                 out["kerbs"].append({"way_id": l.way_id, "seg": l.seg, "side": side, "is_minor": l.is_minor,
                                      "geom": kerb})
         j = extra["to_junction"][i]
-        s = lanes.stop_line(geom, a["lanes"], a["lane_width_m"], oneway, polys.get(j))
+        s = lanes.stop_line(geom, a["lanes"], a["lane_width_m"], oneway, polys.get(j), total)
         if s is not None:
             out["stoplines"].append({"link_id": l.link_id, "junction_id": j, "is_minor": l.is_minor, "geom": s})
     return out
@@ -403,7 +410,8 @@ def main(argv: list[str] | None = None) -> None:
         widths = {l.link_id: a["width_m"] for l, a in zip(links, link_attrs)}
         polys, trimmed = junctions.shapes(clusters, nodes, links, widths)
         link_extra = junctions.annotate(links, clusters, trimmed)
-        merged = sum(1 for j in polys if sum(1 for v in clusters.values() if v == j) > 1)
+        size = Counter(clusters.values())
+        merged = sum(1 for j in polys if size[j] > 1)
         print(f"Step 4: {len(polys):,} junction shapes, {merged:,} of them merged from several nodes, "
               f"{sum(link_extra['internal']):,} internal links")
 
@@ -413,6 +421,11 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Step 5: {len(marks['lanes']):,} lanes, {len(marks['kerbs']):,} kerbs, "
               f"{len(marks['stoplines']):,} stop lines")
 
+    # outputs of later steps from an earlier, deeper run no longer match these links
+    for step, names in LATER_OUTPUTS.items():
+        if args.step < step or (step == 2 and not args.report):   # coverage only with --report
+            for name in names:
+                (out / name).unlink(missing_ok=True)
     write_network(out, links, nodes, cfg.epsg, link_attrs, clusters, link_extra)
     if marks:
         write_markings(out, marks, cfg.epsg)

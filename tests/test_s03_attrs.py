@@ -99,3 +99,8 @@ def test_bad_layer_tag_does_not_crash(layer):
 def test_zero_maxspeed_falls_back_to_default():
     a = links_for({"highway": "primary", "maxspeed": "0"})[1]
     assert a["speed_kmh"] == DEF["primary"].speed_kmh and a["src_speed_kmh"] == "default"
+
+
+def test_one_side_tag_gives_other_side_the_rest():
+    a = links_for({"highway": "primary", "lanes": "5", "lanes:backward": "1"})
+    assert (a[1]["lanes"], a[-1]["lanes"]) == (4, 1)

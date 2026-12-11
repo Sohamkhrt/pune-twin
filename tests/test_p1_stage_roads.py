@@ -71,3 +71,12 @@ def test_cli_area_pilot_writes_to_pilot_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     s01_stage.main(["--area", "pilot", "--pbf", str(pbf)])
     assert (tmp_path / "pilot" / "stage" / "roads.parquet").exists()
+
+
+def test_restriction_with_several_from_ways_is_incomplete():
+    from types import SimpleNamespace as M
+    from scripts.s01_stage import restriction_row
+    members = [M(role="from", type="w", ref=1), M(role="from", type="w", ref=2),
+               M(role="via", type="n", ref=9), M(role="to", type="w", ref=3)]
+    assert restriction_row(5, {"restriction": "no_entry"}, members)["incomplete"]
+    assert not restriction_row(6, {"restriction": "no_left_turn"}, members[1:])["incomplete"]

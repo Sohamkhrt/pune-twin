@@ -95,14 +95,18 @@ RESTRICTION_SCHEMA = pa.schema([
 
 
 def restriction_row(rel_id: int, tags: dict, members) -> dict:
-    """One turn-restriction relation as a row. `incomplete` when from, via or to is missing."""
+    """One turn-restriction relation as a row. `incomplete` when from, via or to is missing,
+    or when there are several from or to ways (no_entry / no_exit), which s03 does not model."""
     from_way = to_way = via_node = None
     via_ways: list[int] = []
+    n_from = n_to = 0
     for m in members:
         if m.role == "from" and m.type == "w":
             from_way = m.ref
+            n_from += 1
         elif m.role == "to" and m.type == "w":
             to_way = m.ref
+            n_to += 1
         elif m.role == "via" and m.type == "n":
             via_node = m.ref
         elif m.role == "via" and m.type == "w":
@@ -111,7 +115,8 @@ def restriction_row(rel_id: int, tags: dict, members) -> dict:
     return {
         "relation_id": rel_id, "restriction": kind, "from_way": from_way,
         "via_node": via_node, "via_ways": via_ways or None, "to_way": to_way,
-        "incomplete": from_way is None or to_way is None or (via_node is None and not via_ways),
+        "incomplete": (from_way is None or to_way is None or (via_node is None and not via_ways)
+                       or n_from > 1 or n_to > 1),
         "tags": json.dumps(tags, ensure_ascii=False, separators=(",", ":")),
     }
 

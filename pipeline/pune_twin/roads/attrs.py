@@ -99,6 +99,10 @@ def _lanes(link: Link, tags: dict, dirs: list[int], d: ClassDefaults) -> tuple[i
     if total is not None:
         if not two_way:
             return total, "osm", total
+        other_side = "backward" if side == "forward" else "forward"
+        other = parse_lanes(tags.get(f"lanes:{other_side}", ""))
+        if other is not None and total > other:
+            return total - other, "derived", total   # lanes minus the other side's tagged lanes
         fwd = max(1, (total + 1) // 2)
         bwd = max(1, total // 2)
         return (fwd if link.dir == 1 else bwd), "derived", total

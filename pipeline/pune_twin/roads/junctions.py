@@ -101,8 +101,8 @@ def shapes(clusters: dict[int, int], nodes: dict[int, NodeInfo], links: list[Lin
     arms: dict[int, list[tuple[LineString, float]]] = defaultdict(list)
     for l in {(l.way_id, l.seg): l for l in links}.values():
         jf, jt = clusters[l.from_node], clusters[l.to_node]
-        if jf == jt:
-            continue  # internal to one junction
+        if jf == jt and l.from_node != l.to_node:
+            continue  # internal to one junction (a loop back to the same node has two arms)
         hw = widths.get(l.link_id, 6.0) / 2
         if jf in junctions:
             arms[jf].append((LineString(l.coords), hw))
@@ -131,7 +131,7 @@ def shapes(clusters: dict[int, int], nodes: dict[int, NodeInfo], links: list[Lin
     for l in links:
         jf, jt = clusters[l.from_node], clusters[l.to_node]
         line = LineString(l.coords)
-        if jf == jt and jf in junctions:
+        if jf == jt and jf in junctions and l.from_node != l.to_node:
             trimmed[l.link_id] = None
             continue
         geom = line

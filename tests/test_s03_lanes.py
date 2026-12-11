@@ -56,3 +56,14 @@ def test_stop_line_spans_approach_lanes_only():
 
 def test_no_stop_line_without_junction():
     assert stop_line(EAST, 2, 3.5, oneway=False, junction_poly=None) is None
+
+
+def test_uneven_two_way_lanes_do_not_overlap():
+    # lanes=3 on a two-way road: 2 forward + 1 backward, kerbs at +-4.5 m
+    fwd = [round(l.coords[0][1], 3) for l in lane_centrelines(EAST, 2, 3.0, oneway=False, total=3)]
+    bwd = [round(l.coords[0][1], 3) for l in lane_centrelines(LineString([(100, 0), (0, 0)]), 1, 3.0,
+                                                               oneway=False, total=3)]
+    assert fwd == [3.0, 0.0] and bwd == [-3.0]
+    s = stop_line(EAST, 2, 3.0, oneway=False, junction_poly=box(100, -20, 140, 20), total=3)
+    ys = sorted(y for _, y in s.coords)
+    assert ys == pytest.approx([-1.5, 4.5])

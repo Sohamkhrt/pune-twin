@@ -55,7 +55,7 @@ def build_bans(restrictions: list[dict], links: list[Link]) -> tuple[list[Ban], 
         rid, kind = r["relation_id"], r["restriction"] or ""
         tag = f"Relation {rid} ({kind or 'no type'})"
         if r["incomplete"] or not kind.startswith(("no_", "only_")):
-            warnings.append(f"{tag}: missing from, via or to member, or unsupported type; skipped.")
+            warnings.append(f"{tag}: missing from, via or to member, several from or to ways, or unsupported type; skipped.")
             continue
         if r["from_way"] not in by_way or r["to_way"] not in by_way:
             warnings.append(f"{tag}: from or to road is outside this area; skipped.")

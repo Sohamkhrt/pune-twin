@@ -122,3 +122,17 @@ def test_bad_layer_tag_does_not_crash_clustering():
             RoadWay(2, [2, 4], [P(0, 0), P(0, -100)], PRI)]
     links, nodes, _ = build(ways)
     cluster(nodes, links, 20)
+
+
+def test_loop_back_to_same_junction_is_not_internal():
+    ways = [RoadWay(1, [1, 2, 3], [P(-100, 0), P(0, 0), P(100, 0)], PRI),
+            RoadWay(2, [2, 5, 6, 2], [P(0, 0), P(-40, -80), P(40, -80), P(0, 0)], PRI)]
+    links, nodes, widths = build(ways)
+    c = cluster(nodes, links, 20)
+    _, trimmed = shapes(c, nodes, links, widths)
+    loops = [l for l in links if l.way_id == 2]
+    assert loops and all(l.from_node == l.to_node == 2 for l in loops)
+    extra = annotate(links, c, trimmed)
+    for i, l in enumerate(links):
+        if l.way_id == 2:
+            assert not extra["internal"][i] and trimmed[l.link_id] is not None
