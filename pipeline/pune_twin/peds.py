@@ -180,3 +180,57 @@ def build_mapped(ways: list[dict], scale: float = 1.0, walk_width_m: float = 1.2
             g.add_edge(c[a:b + 1], l["kind"], "mapped", osm_id=l["osm_id"], layer=l["layer"],
                        width_m=l["width"], step_free=l["step_free"])
     return g
+
+
+# --- generated sidewalks -----------------------------------------------------------------------
+
+MAPPED_NEAR_M = 6.0     # a side with mapped walkway this close along its kerb gets no generated one
+MIN_SIDEWALK_M = 3.0
+SIDEWALK_KINDS = {"sidewalk", "footway", "path"}
+
+
+def _side_wanted(tags: dict, side: str) -> bool:
+    for key in (f"sidewalk:{side}", "sidewalk:both", "sidewalk"):
+        v = tags.get(key)
+        if v in ("no", "none"):
+            return False
+        if key == "sidewalk" and v in ("left", "right"):
+            return v == side
+        if v is not None:
+            break
+    return True
+
+
+def generate_sidewalks(g: Graph, kerbs: list[dict], ways: dict[int, dict], defaults: dict) -> int:
+    """Add a generated sidewalk beside each road kerb that has none mapped. Returns edges added.
+
+    kerbs: {"way_id", "seg", "side" ("left"|"right" of travel), "coords"}; ways: way_id ->
+    {"highway", "tags"}; defaults: parsed ped_defaults.toml.
+    """
+    mapped = [e for e in g.edges if e.kind in SIDEWALK_KINDS]
+    geoms = [LineString(e.coords) for e in mapped]
+    tree = shapely.STRtree(geoms) if geoms else None
+    added = 0
+    for k in kerbs:
+        w = ways.get(k["way_id"])
+        cls = defaults.get(w["highway"]) if w else None
+        if not isinstance(cls, dict) or not cls.get("generate") or not _side_wanted(w["tags"], k["side"]):
+            continue
+        width = float(cls["sidewalk_width_m"])
+        kerb = LineString(k["coords"])
+        if kerb.length < MIN_SIDEWALK_M:
+            continue
+        line = kerb.offset_curve(width / 2 if k["side"] == "left" else -width / 2)
+        if line.geom_type == "MultiLineString":
+            line = max(line.geoms, key=lambda p: p.length)
+        if line.geom_type != "LineString" or line.is_empty or line.length < MIN_SIDEWALK_M:
+            continue
+        if tree is not None:
+            near = tree.query(line.buffer(MAPPED_NEAR_M))
+            if len(near):
+                cover = shapely.union_all([geoms[int(i)] for i in near]).buffer(MAPPED_NEAR_M)
+                if line.intersection(cover).length > 0.5 * line.length:
+                    continue
+        if g.add_edge(list(line.coords), "sidewalk", "generated", width_m=width):
+            added += 1
+    return added
