@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import shapely
+import shapely.ops
 from shapely.geometry import LineString, Point
 
 DEFAULTS_PATH = Path(__file__).resolve().parents[2] / "config" / "ped_defaults.toml"
@@ -234,3 +235,142 @@ def generate_sidewalks(g: Graph, kerbs: list[dict], ways: dict[int, dict], defau
         if g.add_edge(list(line.coords), "sidewalk", "generated", width_m=width):
             added += 1
     return added
+
+
+# --- crossings and joins -----------------------------------------------------------------------
+
+CROSSING_SNAP_M = 12.0
+CROSSING_SKIP_M = 20.0
+
+
+class _Targets:
+    """Nearest-edge lookup over a fixed set of edges; collects cuts and applies them together."""
+
+    def __init__(self, g: Graph, kinds: set[str]):
+        self.g = g
+        self.edges = [e for e in g.edges if e.kind in kinds]
+        self.geoms = [LineString(e.coords) for e in self.edges]
+        self.tree = shapely.STRtree(self.geoms) if self.geoms else None
+        self.cuts: dict[int, list[tuple[float, float]]] = defaultdict(list)
+
+    def nearest(self, xy, within: float):
+        """(distance, edge index, point on edge) of the closest target edge, or None."""
+        if self.tree is None:
+            return None
+        p = Point(xy)
+        best = None
+        for i in self.tree.query(p.buffer(within)):
+            i = int(i)
+            d = self.geoms[i].distance(p)
+            if d <= within and (best is None or d < best[0]):
+                q = self.geoms[i].interpolate(self.geoms[i].project(p))
+                best = (d, i, (q.x, q.y))
+        return best
+
+    def attach(self, i: int, q: tuple[float, float]) -> tuple[float, float]:
+        """The node position to connect to on target edge i near q; registers a cut if needed."""
+        pts = self.edges[i].coords
+        for end in (pts[0], pts[-1], *self.cuts[i]):
+            if Point(end).distance(Point(q)) <= NODE_TOL_M:
+                return end
+        self.cuts[i].append(q)
+        return q
+
+    def apply(self) -> None:
+        """Split the target edges at the registered cuts (once, after all lookups)."""
+        dead, new = set(), []
+        for i, pts in self.cuts.items():
+            e, geom = self.edges[i], self.geoms[i]
+            at = sorted({round(geom.project(Point(p)), 6): p for p in pts}.items())
+            coords, out, prev = list(e.coords), [], 0.0
+            for d, p in at:
+                piece = LineString(coords)
+                head = shapely.ops.substring(piece, prev, d)
+                out.append(list(head.coords))
+                prev = d
+            out.append(list(shapely.ops.substring(LineString(coords), prev, geom.length).coords))
+            # make cut points exact vertices so both pieces share the node coordinate
+            for k, (d, p) in enumerate(at):
+                out[k][-1] = p
+                out[k + 1][0] = p
+            dead.add(e.edge_id)
+            for pc in out:
+                new.append((e, pc))
+        self.g.edges = [x for x in self.g.edges if x.edge_id not in dead]
+        for e, pc in new:
+            self.g.add_edge(pc, e.kind, e.src, osm_id=e.osm_id, road_link_id=e.road_link_id, layer=e.layer,
+                            width_m=e.width_m, step_free=e.step_free, signalised=e.signalised)
+        renumber(self.g)
+
+
+def renumber(g: Graph) -> None:
+    for i, e in enumerate(g.edges, 1):
+        e.edge_id = i
+
+
+def _degree(g: Graph) -> dict[int, int]:
+    deg: dict[int, int] = defaultdict(int)
+    for e in g.edges:
+        deg[e.from_node] += 1
+        deg[e.to_node] += 1
+    return deg
+
+
+def join_crossings(g: Graph, snap_m: float = CROSSING_SNAP_M) -> int:
+    """Connect each open end of a mapped crossing to the nearest walkway within snap_m."""
+    deg = _degree(g)
+    t = _Targets(g, SIDEWALK_KINDS)
+    ops = []
+    for e in g.edges:
+        if e.kind != "crossing" or e.src != "mapped":
+            continue
+        for node, xy in ((e.from_node, e.coords[0]), (e.to_node, e.coords[-1])):
+            if deg[node] > 1:
+                continue
+            hit = t.nearest(xy, snap_m)
+            if hit is not None:
+                ops.append((e, xy, t.attach(hit[1], hit[2])))
+    t.apply()
+    n = 0
+    for e, xy, tgt in ops:
+        if g.add_edge([xy, tgt], "footway", "connector", layer=e.layer):
+            n += 1
+    renumber(g)
+    return n
+
+
+def generate_crossings(g: Graph, signals: list[dict], arms: dict[int, list[dict]],
+                       skip_m: float = CROSSING_SKIP_M, reach_m: float = CROSSING_SNAP_M) -> int:
+    """A generated signalised crossing across each arm of a signalised junction.
+
+    arms[junction_id]: {"link_id", "x0", "y0", "x1", "y1"}, the arm from the junction to a point
+    on it; the crossing runs across the arm at (x1, y1) between the nearest walkway on each side.
+    """
+    crossings = [LineString(e.coords) for e in g.edges if e.kind == "crossing"]
+    ctree = shapely.STRtree(crossings) if crossings else None
+    t = _Targets(g, {"sidewalk"})
+    ops = []
+    for s in signals:
+        for a in arms.get(s["junction_id"], []):
+            c = (a["x1"], a["y1"])
+            if ctree is not None and len(ctree.query(Point(c).buffer(skip_m), predicate="intersects")):
+                continue
+            dx, dy = a["x1"] - a["x0"], a["y1"] - a["y0"]
+            sides: dict[int, tuple] = {}
+            for i in (t.tree.query(Point(c).buffer(reach_m)) if t.tree is not None else []):
+                i = int(i)
+                q = t.geoms[i].interpolate(t.geoms[i].project(Point(c)))
+                d = Point(c).distance(q)
+                sgn = 1 if dx * (q.y - c[1]) - dy * (q.x - c[0]) > 0 else -1
+                if d <= reach_m and (sgn not in sides or d < sides[sgn][0]):
+                    sides[sgn] = (d, i, (q.x, q.y))
+            if len(sides) == 2:
+                ends = [t.attach(sides[k][1], sides[k][2]) for k in (1, -1)]
+                ops.append((a["link_id"], ends))
+    t.apply()
+    n = 0
+    for link_id, (p, q) in ops:
+        if g.add_edge([p, q], "crossing", "generated", road_link_id=link_id, signalised=True):
+            n += 1
+    renumber(g)
+    return n
