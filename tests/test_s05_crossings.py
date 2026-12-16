@@ -73,3 +73,10 @@ def test_mapped_crossing_within_20m_suppresses_generated():
 def test_no_sidewalk_on_one_side_makes_no_crossing():
     g = peds.build_mapped([way(1, [(-50, 6), (50, 6)], footway="sidewalk")])
     assert peds.generate_crossings(g, SIG, arms()) == 0
+
+
+def test_two_arms_within_20m_make_one_crossing():
+    g = peds.build_mapped(two_sidewalks())
+    a = {7: [{"link_id": 70, "x0": X0, "y0": Y0, "x1": X0 + 15, "y1": Y0},
+             {"link_id": 71, "x0": X0, "y0": Y0, "x1": X0 + 25, "y1": Y0}]}
+    assert peds.generate_crossings(g, SIG, a) == 1

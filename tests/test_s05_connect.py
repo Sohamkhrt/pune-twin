@@ -41,3 +41,10 @@ def test_empty_graph_returns_empty_result():
 def test_loop_way_no_dead_end():
     g = peds.build_mapped([way(1, [(0, 0), (30, 0), (30, 30), (0, 0)])])
     assert peds.connect(g)["dead_ends"] == set()
+
+
+def test_weld_never_joins_across_layers():
+    g = peds.build_mapped([way(1, [(0, 0), (200, 0)]),
+                           {"osm_id": 2, "tags": {"highway": "footway", "tunnel": "yes", "layer": "-1"},
+                            "coords": [(X0 + 100, Y0 + 15), (X0 + 100, Y0 + 40)]}])
+    assert peds.connect(g)["joined"] == 0

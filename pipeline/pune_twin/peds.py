@@ -253,7 +253,7 @@ class _Targets:
         self.tree = shapely.STRtree(self.geoms) if self.geoms else None
         self.cuts: dict[int, list[tuple[float, float]]] = defaultdict(list)
 
-    def nearest(self, xy, within: float):
+    def nearest(self, xy, within: float, layers: set[int] | None = None):
         """(distance, edge index, point on edge) of the closest target edge, or None."""
         if self.tree is None:
             return None
@@ -261,6 +261,8 @@ class _Targets:
         best = None
         for i in self.tree.query(p.buffer(within)):
             i = int(i)
+            if layers is not None and self.edges[i].layer not in layers:
+                continue
             d = self.geoms[i].distance(p)
             if d <= within and (best is None or d < best[0]):
                 q = self.geoms[i].interpolate(self.geoms[i].project(p))
@@ -350,10 +352,13 @@ def generate_crossings(g: Graph, signals: list[dict], arms: dict[int, list[dict]
     ctree = shapely.STRtree(crossings) if crossings else None
     t = _Targets(g, {"sidewalk"})
     ops = []
+    made: list[Point] = []
     for s in signals:
         for a in arms.get(s["junction_id"], []):
             c = (a["x1"], a["y1"])
             if ctree is not None and len(ctree.query(Point(c).buffer(skip_m), predicate="intersects")):
+                continue
+            if any(m.distance(Point(c)) <= skip_m for m in made):
                 continue
             dx, dy = a["x1"] - a["x0"], a["y1"] - a["y0"]
             sides: dict[int, tuple] = {}
@@ -367,6 +372,7 @@ def generate_crossings(g: Graph, signals: list[dict], arms: dict[int, list[dict]
             if len(sides) == 2:
                 ends = [t.attach(sides[k][1], sides[k][2]) for k in (1, -1)]
                 ops.append((a["link_id"], ends))
+                made.append(Point(c))
     t.apply()
     n = 0
     for link_id, (p, q) in ops:
@@ -404,6 +410,12 @@ def _weld(g: Graph, comp: dict[int, int], join_m: float) -> int:
     a, b = shapely.STRtree(pts).query(pts, predicate="dwithin", distance=join_m)
     keep = a < b
     a, b = a[keep], b[keep]
+    layers: dict[int, set[int]] = defaultdict(set)
+    for e in g.edges:
+        layers[e.from_node].add(e.layer)
+        layers[e.to_node].add(e.layer)
+    same = [bool(layers[ids[i]] & layers[ids[j]]) for i, j in zip(a, b)]   # never weld across layers
+    a, b = a[same], b[same]
     d = shapely.distance(pts[a], pts[b])
     parent = {c: c for c in set(comp.values())}
 
@@ -441,13 +453,17 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
     main = max(length, key=length.get)
     t = _Targets(g, edges=[e for e in g.edges if comp[e.from_node] == main])
     ops, stranded = [], []
+    node_layers: dict[int, set[int]] = defaultdict(set)
+    for e in g.edges:
+        node_layers[e.from_node].add(e.layer)
+        node_layers[e.to_node].add(e.layer)
     members: dict[int, list[int]] = defaultdict(list)
     for n, k in comp.items():
         members[k].append(n)
     for c in sorted(set(comp.values()) - {main}):
         best = None
         for n in members[c]:
-            hit = t.nearest(g.nodes[n], join_m)
+            hit = t.nearest(g.nodes[n], join_m, node_layers[n])
             if hit is not None and (best is None or hit[0] < best[0]):
                 best = (hit[0], g.nodes[n], hit[1], hit[2])
         if best is None:
