@@ -106,3 +106,21 @@ def test_pilot_validation_passes():
     base = config.area_dir("pilot")
     checks = s11_validate.run_checks(base, 32643, v.load_defaults())
     assert v.overall(checks) == "pass", [c for c in checks if c["status"] == "fail"]
+
+
+def test_stale_report_blocks_bake_until_revalidated(tmp_path, monkeypatch):
+    import json
+    from pune_twin import config
+    from scripts import s10_bake, s11_validate
+    monkeypatch.setattr(config, "area_dir", lambda a: tmp_path)
+    for p in ["roads/links.parquet", "roads/turn_bans.parquet", "control/controls.parquet", "peds/ped_edges.parquet",
+              "buildings/buildings.parquet", "terrain/ground.tif", "terrain/structures.parquet", "roads/nodes.parquet",
+              "control/signals.parquet"]:
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_bytes(b"")
+    s11_validate.write_report(tmp_path / "validate", [v.result("a", "pass", "ok")], "pass", v.input_stamps(tmp_path))
+    assert v.stale_inputs(tmp_path, json.loads((tmp_path / "validate" / "report.json").read_text())["inputs"]) == []
+    (tmp_path / "peds" / "ped_edges.parquet").write_bytes(b"changed")
+    with pytest.raises(SystemExit) as e:
+        s10_bake.main(["--area", "pilot"])
+    assert "out of date" in str(e.value) and "ped_edges" in str(e.value)

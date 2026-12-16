@@ -53,9 +53,10 @@ def run_checks(base: Path, epsg: int, d: dict) -> list[dict]:
     ]
 
 
-def write_report(out: Path, checks: list[dict], status: str) -> None:
+def write_report(out: Path, checks: list[dict], status: str, stamps: dict[str, int] | None = None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.json").write_text(json.dumps({"status": status, "checks": checks}, indent=1), encoding="utf-8")
+    (out / "report.json").write_text(json.dumps({"status": status, "checks": checks, "inputs": stamps or {}}, indent=1),
+                                     encoding="utf-8")
     lines = [f"# Validation: {status.upper()}", ""] + [f"- **{c['status']}**: {c['name']}: {c['detail']}" for c in checks]
     (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -74,7 +75,7 @@ def main(argv: list[str] | None = None) -> None:
     t0 = time.time()
     checks = run_checks(base, cfg.epsg, v.load_defaults())
     status = v.overall(checks)
-    write_report(base / "validate", checks, status)
+    write_report(base / "validate", checks, status, v.input_stamps(base))
     for c in checks:
         print(f"{c['status']:7s} {c['name']}: {c['detail']}")
     print(f"Validation {status} in {time.time() - t0:,.1f} s -> {base / 'validate' / 'report.md'}")

@@ -107,5 +107,17 @@ def check_transit() -> dict:
     return result("GTFS stops and shapes", "skipped", "08_transit not built: no GTFS feed staged")
 
 
+INPUTS = ["roads/links.parquet", "roads/nodes.parquet", "peds/ped_edges.parquet", "control/signals.parquet"]
+
+
+def input_stamps(base: Path) -> dict[str, int]:
+    """Modification time of every file a validation run read, so a later bake can tell the report is stale."""
+    return {p: (base / p).stat().st_mtime_ns for p in INPUTS if (base / p).exists()}
+
+
+def stale_inputs(base: Path, stamps: dict[str, int]) -> list[str]:
+    return [p for p, t in stamps.items() if not (base / p).exists() or (base / p).stat().st_mtime_ns != t]
+
+
 def overall(checks: list[dict]) -> str:
     return "fail" if any(c["status"] == "fail" for c in checks) else "pass"

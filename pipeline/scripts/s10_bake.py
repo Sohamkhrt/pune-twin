@@ -29,6 +29,7 @@ from shapely import wkb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import bake, config  # noqa: E402
+from pune_twin import validate as v  # noqa: E402
 from pune_twin import terrain as tr  # noqa: E402
 from pune_twin.buildings import USE_CLASSES  # noqa: E402
 from pune_twin.config import AREAS, load  # noqa: E402
@@ -250,8 +251,13 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"{base} incomplete, missing {', '.join(missing)}. Run s03_roads (step 5), s04_control, s05_peds, "
                  f"s06_buildings and s07_terrain with --area {args.area}")
     report = base / "validate" / "report.json"
-    if report.exists() and json.loads(report.read_text(encoding="utf-8"))["status"] == "fail" and not args.force:
-        sys.exit(f"Validation failed, see {report.with_suffix('.md')}. Fix the data, rerun s11_validate, or use --force")
+    if report.exists() and not args.force:
+        rep = json.loads(report.read_text(encoding="utf-8"))
+        if rep["status"] == "fail":
+            sys.exit(f"Validation failed, see {report.with_suffix('.md')}. Fix the data, rerun s11_validate, or use --force")
+        stale = v.stale_inputs(base, rep.get("inputs", {}))
+        if stale:
+            sys.exit(f"Validation report is out of date ({', '.join(stale)} changed). Rerun s11_validate, or use --force")
     if not report.exists():
         print(f"Warning: not validated (no {report}); run python -m scripts.s11_validate --area {args.area}")
     t0 = time.time()
