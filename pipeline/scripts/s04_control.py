@@ -179,7 +179,7 @@ def preview_step3(page: Path, ks: list[ctl.Controller], links, bbox: BBox, title
     return write_preview(page, title, layers, bbox, warnings, base="sat")
 
 
-def _tail(g: LineString, m: float = 40.0) -> bytes:
+def _tail(g: LineString, m: float = ctl.SIGNAL_REACH_M) -> bytes:
     return wkb.dumps(ops.substring(g, max(0.0, g.length - m), g.length))
 
 

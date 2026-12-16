@@ -107,8 +107,10 @@ def attach(nodes: list[dict], links: list[CLink], way_nodes: dict[int, set[int]]
         if w in by_way:
             for n in ns:
                 ways_of[n].append(w)
+    geom = {l.link_id: LineString(l.coords) for l in links}
+    ends_of = {w: {o.to_node for o in ls} for w, ls in by_way.items()}
     main = [l for l in links if not l.is_minor]
-    tree = shapely.STRtree([LineString(l.coords) for l in main])
+    tree = shapely.STRtree([geom[l.link_id] for l in main])
 
     out, unattached = [], []
     for nd in nodes:
@@ -121,9 +123,9 @@ def attach(nodes: list[dict], links: list[CLink], way_nodes: dict[int, set[int]]
         hits: list[tuple[CLink, str]] = []
         for w in ways_of.get(nd["osm_id"], []):
             for l in by_way[w]:
-                if l.from_node == nd["osm_id"] and any(o.to_node == nd["osm_id"] for o in by_way[w]):
+                if l.from_node == nd["osm_id"] and nd["osm_id"] in ends_of[w]:
                     continue   # at a split node: the link ending here carries it, not the one leaving
-                if LineString(l.coords).distance(p) <= ON_WAY_M:
+                if geom[l.link_id].distance(p) <= ON_WAY_M:
                     hits.append((l, "osm"))
         if not hits:
             i = tree.query_nearest(p, max_distance=SNAP_M)
@@ -136,7 +138,7 @@ def attach(nodes: list[dict], links: list[CLink], way_nodes: dict[int, set[int]]
             unattached.append({**nd, "kind": kind})
             continue
         for l, src in hits:
-            off = LineString(l.coords).project(p) * l.scale
+            off = geom[l.link_id].project(p) * l.scale
             c = Control(nd["osm_id"], kind, sub, l.link_id, off, nd["x"], nd["y"], src, tags=nd["tags"])
             if kind == "signal":
                 c.junction_id = _signal_junction(nd["osm_id"], l, off, junction_of, junction_ids)
