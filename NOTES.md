@@ -108,3 +108,5 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - A connector that crosses a road kerb is a kind=crossing edge (src=connector); check the previews before trusting these.
 - Chunk format: pune_twin/bake.py (header, section table, 8-byte aligned arrays). Ids are i64; ground NaN means no DEM data; every chunk over the DEM gets a ground grid. Turn bans index CSR edge positions.
 - Review leftovers: s11 gate does not detect stale reports; hand-placed known points still to be surveyed (config/validate.toml); simplify not run on s06-s11; earlier-skipped vectorisation items remain.
+
+- 2026-12-17: full region run done (s03 s04 s05 s06 s07 s09 s11 s10, all pass; bake R0 10,903 chunks 197 MB, graphs 10.5 + 30.2 MB). Remaining: 08_transit (needs GTFS), PMTiles, /simplify on s06-s11, hand-surveyed known points, perf budget tests for s06-s11, previews not eyeballed.
