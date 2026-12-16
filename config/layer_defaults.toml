@@ -1,0 +1,91 @@
+# Starting estimates, unverified. Every value is a guess until someone measures; edit freely.
+# Per road class: share of carriageway lost to encroachment, share of kerb length with parked
+# vehicles, potholes per km, footpath quality (0 none .. 1 good), share of length that is lit.
+
+[class.trunk]
+encroachment = 0.03
+parking = 0.05
+potholes_per_km = 1.0
+footpath_quality = 0.5
+lighting = 0.8
+[class.primary]
+encroachment = 0.05
+parking = 0.10
+potholes_per_km = 2.0
+footpath_quality = 0.5
+lighting = 0.7
+[class.secondary]
+encroachment = 0.08
+parking = 0.20
+potholes_per_km = 3.0
+footpath_quality = 0.4
+lighting = 0.6
+[class.tertiary]
+encroachment = 0.10
+parking = 0.25
+potholes_per_km = 4.0
+footpath_quality = 0.35
+lighting = 0.5
+[class.residential]
+encroachment = 0.12
+parking = 0.35
+potholes_per_km = 5.0
+footpath_quality = 0.25
+lighting = 0.4
+[class.living_street]
+encroachment = 0.15
+parking = 0.35
+potholes_per_km = 5.0
+footpath_quality = 0.2
+lighting = 0.3
+[class.unclassified]
+encroachment = 0.10
+parking = 0.25
+potholes_per_km = 5.0
+footpath_quality = 0.2
+lighting = 0.3
+[class.service]
+encroachment = 0.15
+parking = 0.30
+potholes_per_km = 6.0
+footpath_quality = 0.1
+lighting = 0.2
+[class.track]
+encroachment = 0.05
+parking = 0.05
+potholes_per_km = 10.0
+footpath_quality = 0.0
+lighting = 0.0
+
+# Multipliers by the land use around the link (use class of the buildings that face it).
+# Missing keys mean 1.0. Results are clamped to their natural range.
+[use.commercial]
+encroachment = 1.6
+parking = 1.5
+[use.dense_settlement]
+encroachment = 1.5
+parking = 1.3
+footpath_quality = 0.6
+[use.it_park]
+parking = 0.7
+footpath_quality = 1.3
+lighting = 1.3
+[use.education]
+parking = 1.2
+[use.hospital]
+parking = 1.2
+[use.industrial]
+potholes_per_km = 1.4
+footpath_quality = 0.5
+[use.government]
+footpath_quality = 1.2
+lighting = 1.2
+
+[lighting]
+lamp_reach_m = 25.0       # a mapped street lamp lights links within this distance
+per_lamp_per_100m = 0.25  # added to the lit share per mapped lamp per 100 m of link
+
+[shelter]
+snap_m = 40.0
+mapped = 0.7              # shelter=yes
+unmapped = 0.2            # a bus stop with no shelter tag: probably a pole
