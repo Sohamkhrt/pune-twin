@@ -7,8 +7,8 @@ const [url, out, wait = "90"] = process.argv.slice(2);
 const edge = process.env.EDGE ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const port = 9333;
 const proc = spawn(edge, [
-  `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", "--headless=new", "--use-angle=swiftshader",
-  "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--window-size=1100,700", "--user-data-dir=" + process.env.TEMP + "/shot-profile", "about:blank",
+  `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", "--headless=new",
+  ...(process.env.GPU ? ["--use-angle=d3d11", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]), "--window-size=1100,700", "--user-data-dir=" + process.env.TEMP + "/shot-profile", "about:blank",
 ], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let target;
@@ -30,6 +30,7 @@ while (Date.now() - t0 < Number(wait) * 1000) {
   const hud = await evalJs("document.getElementById('hud')?.textContent ?? ''");
   if (/loading 0/.test(hud) && !/R0 0 R1 0 R2 0 R3 0/.test(hud)) { await sleep(4000); break; }
 }
+console.log(await evalJs("(() => { const c = document.createElement('canvas').getContext('webgl2'); const e = c?.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'no webgl2'; })()"));
 console.log(await evalJs("document.getElementById('hud')?.textContent ?? ''"));
 writeFileSync(out, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
 ws.close();
