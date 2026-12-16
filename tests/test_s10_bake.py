@@ -1,0 +1,112 @@
+"""s10 bake: container, chunk grouping, polylines, height fields."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
+from pune_twin import bake  # noqa: E402
+
+
+def test_roundtrip_and_alignment():
+    s = {"ids": np.arange(5, dtype=np.uint32), "flags": np.array([1, 2, 3], np.uint8),
+         "xy": np.array([1.5, -2.5, 3.0], np.float32), "empty": np.zeros(0, np.float32)}
+    data = bake.pack(s)
+    back = bake.unpack(data)
+    assert set(back) == set(s)
+    for k in s:
+        assert back[k].dtype == s[k].dtype and (back[k] == s[k]).all()
+    entries = [bake.ENTRY.unpack_from(data, bake.HEADER.size + bake.ENTRY.size * i) for i in range(4)]
+    assert all(e[3] % 8 == 0 for e in entries)
+
+
+def test_unpack_rejects_malformed():
+    good = bake.pack({"a": np.arange(4, dtype=np.uint32)})
+    with pytest.raises(ValueError):
+        bake.unpack(b"")
+    with pytest.raises(ValueError):
+        bake.unpack(b"XXXX" + good[4:])
+    with pytest.raises(ValueError):
+        bake.unpack(good[:-4])                                   # payload cut short
+    with pytest.raises(ValueError):
+        bake.unpack(good[:bake.HEADER.size + 5])                 # table cut short
+    bad = bytearray(good)
+    bad[bake.HEADER.size + 16:bake.HEADER.size + 24] = b"f64\0\0\0\0\0"
+    with pytest.raises(ValueError):
+        bake.unpack(bytes(bad))                                  # dtype not allowed
+    huge = bytearray(good)
+    huge[bake.HEADER.size + 24:bake.HEADER.size + 32] = (2 ** 62).to_bytes(8, "little")
+    with pytest.raises(ValueError):
+        bake.unpack(bytes(huge))                                 # count far past the file
+
+
+def test_pack_rejects_bad_dtype_and_name():
+    with pytest.raises(ValueError):
+        bake.pack({"a": np.zeros(2, np.float64)})
+    with pytest.raises(ValueError):
+        bake.pack({"x" * 17: np.zeros(2, np.float32)})
+
+
+def test_group_by_chunk():
+    cx, cy = bake.chunk_ids(np.array([10.0, 600.0, 20.0, -5.0]), np.array([10.0, 10.0, 30.0, 10.0]), 500.0)
+    g = bake.group_by_chunk(cx, cy)
+    assert {k: sorted(v) for k, v in g.items()} == {(0, 0): [0, 2], (1, 0): [1], (-1, 0): [3]}
+    assert bake.group_by_chunk(np.array([], np.int64), np.array([], np.int64)) == {}
+
+
+def test_polylines_flat_storage_relative_to_origin():
+    p = bake.polylines([np.array([[1000.0, 2000.0], [1010.0, 2005.0]]), np.array([[1020.0, 2000.0]])], (1000.0, 2000.0))
+    assert p["start"].tolist() == [0, 2] and p["count"].tolist() == [2, 1]
+    assert p["xy"].tolist() == [0.0, 0.0, 10.0, 5.0, 20.0, 0.0]
+    e = bake.polylines([], (0.0, 0.0))
+    assert len(e["start"]) == len(e["xy"]) == 0
+
+
+def test_height_field_takes_max_per_cell():
+    f = bake.height_field(np.array([4.0, 3.0, 499.0]), np.array([4.0, 2.0, 499.0]), np.array([10.0, 30.0, 7.0]), (0.0, 0.0), 500.0)
+    assert f.shape == (51, 51) and f[0, 0] == 30.0 and f[50, 50] == 7.0 and f.sum() == 37.0
+
+
+def test_i64_ids_roundtrip():
+    a = np.array([13040407412737, -12807480115200], np.int64)
+    assert (bake.unpack(bake.pack({"rd_id": a}))["rd_id"] == a).all()
+
+
+def test_rank_orders_road_classes():
+    from scripts import s10_bake
+    assert s10_bake.rank("trunk") < s10_bake.rank("primary_link") < s10_bake.rank("tertiary") < s10_bake.rank("residential")
+    assert s10_bake.rank("service") == 9 and s10_bake.rank("busway") == 9
+
+
+def test_missing_inputs_exit_names_commands(monkeypatch, tmp_path):
+    from pune_twin import config
+    from scripts import s10_bake
+    monkeypatch.setattr(config, "area_dir", lambda a: tmp_path)
+    with pytest.raises(SystemExit) as e:
+        s10_bake.main(["--area", "pilot"])
+    assert "s07_terrain" in str(e.value)
+
+
+def test_pilot_chunks_are_self_consistent():
+    import json
+    from pune_twin import config
+    base = config.area_dir("pilot") / "bake"
+    if not (base / "manifest.json").exists():
+        pytest.skip("needs data/pilot/bake (run s10_bake --area pilot)")
+    man = json.loads((base / "manifest.json").read_text())
+    for tier in man["tiers"]:
+        assert tier["chunks"], f"R{tier['tier']} has no chunks"
+        for name in tier["chunks"][:20]:
+            s = bake.unpack((base / f"r{tier['tier']}" / f"{name}.chk").read_bytes())
+            assert len(s["ground"]) == bake.GRID_N ** 2
+            for p in ("rd", "bd", "pd"):
+                if f"{p}_start" in s:
+                    assert (s[f"{p}_start"] + s[f"{p}_count"]).max() * 2 <= len(s[f"{p}_xy"])
+                    assert np.abs(s[f"{p}_xy"]).max() < 3 * tier["size_m"]
+    g = bake.unpack((base / "road_graph.bin").read_bytes())
+    assert g["g_off"][-1] == len(g["g_to"]) and g["g_to"].max() < len(g["g_node_id"])
+    pg = bake.unpack((base / "ped_graph.bin").read_bytes())
+    assert pg["pg_off"][-1] == len(pg["pg_to"]) and len(pg["pg_to"]) % 2 == 0

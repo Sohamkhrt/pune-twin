@@ -1,0 +1,268 @@
+"""Stage 10: cut everything into chunk files per level of detail, and write the binary graphs.
+
+    python -m scripts.s10_bake --area pilot
+
+Chunk files (format in pune_twin/bake.py), one per chunk group at each render tier:
+    R0 500 m   all roads, building outlines, walkways, controls, ground at 10 m
+    R1 1 km    roads above service level, large buildings as boxes, ground at 20 m
+    R2 2 km    primary to tertiary roads, ground at 40 m
+    R3 4 km    trunk and primary roads, ground at 80 m, building height field
+Graphs for the engine: road_graph.bin (directed CSR, turn bans) and ped_graph.bin (undirected CSR).
+PMTiles for 2D overviews are not written yet: they need an MVT encoder (tippecanoe or a Python one).
+
+Needs data/<area> from s03 (step 5), s04, s05, s06, s07.
+
+Output (data/<area>/bake/):  r0/ r1/ r2/ r3/ <cx>_<cy>.chk,  road_graph.bin,  ped_graph.bin,  manifest.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import shapely
+from shapely import wkb
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pune_twin import bake, config  # noqa: E402
+from pune_twin import terrain as tr  # noqa: E402
+from pune_twin.buildings import USE_CLASSES  # noqa: E402
+from pune_twin.config import AREAS, load  # noqa: E402
+
+MINOR = {"service", "track", "busway"}
+CLASS_RANK = {"trunk": 0, "primary": 1, "secondary": 2, "tertiary": 3}   # others rank 4 and up
+GROUND_RES = [10.0, 20.0, 40.0, 80.0]
+CONTROL_KINDS = ["signal", "crossing", "calming", "stop", "give_way", "level_crossing", "toll"]
+# max road rank drawn per tier: 9 = every road, 4 = down to residential, 3 = tertiary, 1 = primary and trunk
+TIER_ROAD_RANK = [9, 4, 3, 1]
+BUILDING_MIN_AREA = [0.0, 150.0, None, None]    # None: no buildings; R3 gets a height field instead
+
+
+def rank(highway: str) -> int:
+    base = highway.removesuffix("_link")
+    return 9 if base in MINOR else CLASS_RANK.get(base, 4)
+
+
+def rings(geoms: list, simple: bool) -> list[np.ndarray]:
+    out = []
+    for g in geoms:
+        if g.geom_type == "MultiPolygon":
+            g = max(g.geoms, key=lambda p: p.area)
+        if simple:
+            x0, y0, x1, y1 = g.bounds
+            out.append(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
+        else:
+            out.append(np.asarray(g.exterior.coords)[:-1])
+    return out
+
+
+def read_all(base: Path) -> dict:
+    t = {}
+    cols = ["link_id", "from_node", "to_node", "lanes", "speed_kmh", "width_m", "bridge", "tunnel", "is_minor",
+            "internal", "highway", "length_ground_m", "geometry"]
+    links = [r for r in pq.read_table(base / "roads" / "links.parquet", columns=cols).to_pylist() if not r["internal"]]
+    t["links"] = links
+    t["link_geoms"] = [wkb.loads(r["geometry"]) for r in links]
+    st = {r["link_id"]: r for r in pq.read_table(base / "terrain" / "structures.parquet",
+                                                 columns=["link_id", "z_start", "z_end"]).to_pylist()}
+    t["structures"] = st
+    t["buildings"] = pq.read_table(base / "buildings" / "buildings.parquet",
+                                   columns=["osm_id", "height_m", "use_class", "area_m2", "geometry"]).to_pylist()
+    t["bld_geoms"] = [wkb.loads(r["geometry"]) for r in t["buildings"]]
+    t["ped_edges"] = pq.read_table(base / "peds" / "ped_edges.parquet",
+                                   columns=["edge_id", "from_node", "to_node", "kind", "width_m", "length_ground_m",
+                                            "geometry"]).to_pylist()
+    t["ped_geoms"] = [wkb.loads(r["geometry"]) for r in t["ped_edges"]]
+    t["controls"] = pq.read_table(base / "control" / "controls.parquet", columns=["kind", "geometry"]).to_pylist()
+    t["bans"] = pq.read_table(base / "roads" / "turn_bans.parquet", columns=["from_link", "to_link", "via_links"]).to_pylist()
+    t["ground"] = tr.read_tif(base / "terrain" / "ground.tif")
+    return t
+
+
+def u32(a, what: str) -> np.ndarray:
+    a = np.asarray(a, dtype=np.int64)
+    if len(a) and (a.min() < 0 or a.max() > 2 ** 32 - 1):
+        raise ValueError(f"{what} does not fit in u32")
+    return a.astype(np.uint32)
+
+
+def feature_arrays(t: dict) -> dict:
+    """Everything numeric about every feature, computed once and sliced per chunk."""
+    links = t["links"]
+    mid = shapely.line_interpolate_point(np.array(t["link_geoms"], dtype=object), 0.5, normalized=True)
+    rd = {"id": np.array([l["link_id"] for l in links], np.int64), "from": np.array([l["from_node"] for l in links], np.int64),
+          "to": np.array([l["to_node"] for l in links], np.int64),
+          "lanes": np.array([min(l["lanes"] or 0, 255) for l in links], np.uint8),
+          "speed": np.array([l["speed_kmh"] or 0 for l in links], np.float32),
+          "width": np.array([l["width_m"] or 0 for l in links], np.float32),
+          "flags": np.array([l["bridge"] * 1 + l["tunnel"] * 2 + l["is_minor"] * 4 for l in links], np.uint8),
+          "zs": np.array([t["structures"].get(l["link_id"], {}).get("z_start", np.nan) for l in links], np.float32),
+          "ze": np.array([t["structures"].get(l["link_id"], {}).get("z_end", np.nan) for l in links], np.float32),
+          "rank": np.array([rank(l["highway"]) for l in links]),
+          "x": shapely.get_x(mid), "y": shapely.get_y(mid),
+          "parts": [np.asarray(g.coords) for g in t["link_geoms"]]}
+    bg = np.array(t["bld_geoms"], dtype=object)
+    c = shapely.centroid(bg)
+    bd = {"id": np.array([b["osm_id"] for b in t["buildings"]], np.int64),
+          "h": np.array([b["height_m"] for b in t["buildings"]], np.float32),
+          "use": np.array([USE_CLASSES.index(b["use_class"]) if b["use_class"] in USE_CLASSES else len(USE_CLASSES) - 1
+                           for b in t["buildings"]], np.uint8),
+          "area": np.array([b["area_m2"] for b in t["buildings"]]), "x": shapely.get_x(c), "y": shapely.get_y(c),
+          "geoms": t["bld_geoms"]}
+    pg = np.array(t["ped_geoms"], dtype=object)
+    pm = shapely.line_interpolate_point(pg, 0.5, normalized=True)
+    kinds = sorted({e["kind"] for e in t["ped_edges"]})
+    pd = {"kind": np.array([kinds.index(e["kind"]) for e in t["ped_edges"]], np.uint8),
+          "width": np.array([e["width_m"] for e in t["ped_edges"]], np.float32),
+          "x": shapely.get_x(pm), "y": shapely.get_y(pm), "parts": [np.asarray(g.coords) for g in t["ped_geoms"]]}
+    cp = [wkb.loads(r["geometry"]) for r in t["controls"]]
+    ct = {"kind": np.array([CONTROL_KINDS.index(r["kind"]) if r["kind"] in CONTROL_KINDS else 255
+                            for r in t["controls"]], np.uint8),
+          "x": np.array([p.x for p in cp]), "y": np.array([p.y for p in cp])}
+    return {"rd": rd, "bd": bd, "pd": pd, "ct": ct, "ped_kinds": kinds}
+
+
+def chunk_sections(tier: int, cx: int, cy: int, size: float, f: dict, sel: dict, ground: tr.Grid) -> dict:
+    o = (cx * size, cy * size)
+    s: dict[str, np.ndarray] = {"origin": np.array(o, np.float32), "size": np.array([size], np.float32)}
+    i = sel["rd"]
+    if len(i):
+        rd = f["rd"]
+        p = bake.polylines([rd["parts"][k] for k in i], o)
+        s.update({"rd_id": rd["id"][i], "rd_from": rd["from"][i], "rd_to": rd["to"][i], "rd_lanes": rd["lanes"][i],
+                  "rd_speed": rd["speed"][i], "rd_width": rd["width"][i], "rd_flags": rd["flags"][i],
+                  "rd_zs": rd["zs"][i], "rd_ze": rd["ze"][i], "rd_start": p["start"], "rd_count": p["count"],
+                  "rd_xy": p["xy"]})
+    i = sel["bd"]
+    if len(i):
+        bd = f["bd"]
+        p = bake.polylines(rings([bd["geoms"][k] for k in i], BUILDING_MIN_AREA[tier] and tier > 0), o)
+        s.update({"bd_id": bd["id"][i], "bd_h": bd["h"][i], "bd_use": bd["use"][i], "bd_start": p["start"],
+                  "bd_count": p["count"], "bd_xy": p["xy"]})
+    i = sel["pd"]
+    if len(i):
+        pd = f["pd"]
+        p = bake.polylines([pd["parts"][k] for k in i], o)
+        s.update({"pd_kind": pd["kind"][i], "pd_width": pd["width"][i], "pd_start": p["start"],
+                  "pd_count": p["count"], "pd_xy": p["xy"]})
+    i = sel["ct"]
+    if len(i):
+        ct = f["ct"]
+        s.update({"ct_kind": ct["kind"][i],
+                  "ct_xy": np.stack([ct["x"][i] - o[0], ct["y"][i] - o[1]], axis=1).astype(np.float32).ravel()})
+    step = size / (bake.GRID_N - 1)
+    gx, gy = np.meshgrid(o[0] + step * np.arange(bake.GRID_N), o[1] + step * np.arange(bake.GRID_N))
+    s["ground"] = ground.sample(gx.ravel(), gy.ravel()).astype(np.float32)
+    if tier == 3:
+        bd = f["bd"]
+        s["bld_hf"] = bake.height_field(bd["x"][sel["bd_all"]], bd["y"][sel["bd_all"]], bd["h"][sel["bd_all"]], o, size).ravel()
+    return s
+
+
+def select(tier: int, size: float, f: dict) -> dict[tuple[int, int], dict]:
+    """Per chunk: indices of the features this tier draws there."""
+    rd, bd, pd, ct = f["rd"], f["bd"], f["pd"], f["ct"]
+    pick = {"rd": np.nonzero(rd["rank"] <= TIER_ROAD_RANK[tier])[0]}
+    min_area = BUILDING_MIN_AREA[tier]
+    pick["bd"] = np.nonzero(bd["area"] >= min_area)[0] if min_area is not None else np.zeros(0, int)
+    pick["pd"] = np.arange(len(pd["x"])) if tier == 0 else np.zeros(0, int)
+    pick["ct"] = np.arange(len(ct["x"])) if tier == 0 else np.zeros(0, int)
+    groups = {}
+    for k, src in (("rd", rd), ("bd", bd), ("pd", pd), ("ct", ct)):
+        ix = pick[k]
+        for key, idx in bake.group_by_chunk(*bake.chunk_ids(src["x"][ix], src["y"][ix], size)).items():
+            groups.setdefault(key, {n: np.zeros(0, int) for n in ("rd", "bd", "pd", "ct")})[k] = ix[idx]
+    if tier == 3:
+        allb = bake.group_by_chunk(*bake.chunk_ids(bd["x"], bd["y"], size))
+        for key, idx in allb.items():
+            groups.setdefault(key, {n: np.zeros(0, int) for n in ("rd", "bd", "pd", "ct")})
+        for key in groups:
+            groups[key]["bd_all"] = allb.get(key, np.zeros(0, int))
+    return groups
+
+
+def road_graph(t: dict) -> bytes:
+    links = t["links"]
+    fr = np.array([l["from_node"] for l in links], np.int64)
+    to = np.array([l["to_node"] for l in links], np.int64)
+    nodes, inv = np.unique(np.concatenate([fr, to]), return_inverse=True)
+    f, g = inv[:len(fr)], inv[len(fr):]
+    order = np.argsort(f, kind="stable")
+    off = np.concatenate([[0], np.cumsum(np.bincount(f, minlength=len(nodes)))]).astype(np.uint32)
+    ids = np.array([l["link_id"] for l in links], np.int64)
+    pos = {int(i): k for k, i in enumerate(ids)}
+    bans = [(pos[b["from_link"]], pos[b["to_link"]]) for b in t["bans"]
+            if b["from_link"] in pos and b["to_link"] in pos and not b["via_links"]]
+    return bake.pack({"g_node_id": nodes.astype(np.int64), "g_off": off, "g_to": g[order].astype(np.uint32),
+                      "g_link": ids[order],
+                      "g_len": np.array([l["length_ground_m"] for l in links], np.float32)[order],
+                      "g_speed": np.array([l["speed_kmh"] or 0 for l in links], np.float32)[order],
+                      "g_lanes": np.array([min(l["lanes"] or 0, 255) for l in links], np.uint8)[order],
+                      "tb_from": u32([b[0] for b in bans], "ban"), "tb_to": u32([b[1] for b in bans], "ban")})
+
+
+def ped_graph(t: dict, kinds: list[str]) -> bytes:
+    e = t["ped_edges"]
+    a = np.array([x["from_node"] for x in e], np.int64)
+    b = np.array([x["to_node"] for x in e], np.int64)
+    nodes, inv = np.unique(np.concatenate([a, b]), return_inverse=True)
+    src = np.concatenate([inv[:len(a)], inv[len(a):]])
+    dst = np.concatenate([inv[len(a):], inv[:len(a)]])
+    order = np.argsort(src, kind="stable")
+    off = np.concatenate([[0], np.cumsum(np.bincount(src, minlength=len(nodes)))]).astype(np.uint32)
+    eid = np.concatenate([[x["edge_id"] for x in e]] * 2)
+    ln = np.concatenate([[x["length_ground_m"] for x in e]] * 2).astype(np.float32)
+    kd = np.concatenate([[kinds.index(x["kind"]) for x in e]] * 2).astype(np.uint8)
+    wd = np.concatenate([[x["width_m"] for x in e]] * 2).astype(np.float32)
+    return bake.pack({"pg_node_id": nodes.astype(np.int64), "pg_off": off, "pg_to": dst[order].astype(np.uint32),
+                      "pg_edge": eid[order].astype(np.int64), "pg_len": ln[order], "pg_kind": kd[order],
+                      "pg_width": wd[order]})
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--area", choices=AREAS, default="pilot")
+    args = ap.parse_args(argv)
+    cfg = load()
+    base = config.area_dir(args.area)
+    need = ["roads/links.parquet", "roads/turn_bans.parquet", "control/controls.parquet", "peds/ped_edges.parquet",
+            "buildings/buildings.parquet", "terrain/ground.tif", "terrain/structures.parquet"]
+    missing = [p for p in need if not (base / p).exists()]
+    if missing:
+        sys.exit(f"{base} incomplete, missing {', '.join(missing)}. Run s03_roads (step 5), s04_control, s05_peds, "
+                 f"s06_buildings and s07_terrain with --area {args.area}")
+    t0 = time.time()
+    t = read_all(base)
+    f = feature_arrays(t)
+    out = base / "bake"
+    manifest = {"version": bake.VERSION, "epsg": cfg.epsg, "origin": [cfg.origin_easting, cfg.origin_northing],
+                "grid_n": bake.GRID_N, "tiers": [], "ped_kinds": f["ped_kinds"], "use_classes": USE_CLASSES,
+                "control_kinds": CONTROL_KINDS}
+    for tier, size in enumerate(cfg.lod_group_sizes_m[:4]):
+        d = out / f"r{tier}"
+        d.mkdir(parents=True, exist_ok=True)
+        for old in d.glob("*.chk"):
+            old.unlink()
+        groups = select(tier, float(size), f)
+        total = 0
+        for (cx, cy), sel in groups.items():
+            data = bake.pack(chunk_sections(tier, cx, cy, float(size), f, sel, t["ground"]))
+            (d / f"{cx}_{cy}.chk").write_bytes(data)
+            total += len(data)
+        manifest["tiers"].append({"tier": tier, "size_m": size, "chunks": sorted(f"{k[0]}_{k[1]}" for k in groups),
+                                  "bytes": total})
+        print(f"R{tier}: {len(groups):,} chunks of {size} m, {total / 1e6:,.1f} MB")
+    (out / "road_graph.bin").write_bytes(road_graph(t))
+    (out / "ped_graph.bin").write_bytes(ped_graph(t, f["ped_kinds"]))
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    print(f"Graphs: road {(out / 'road_graph.bin').stat().st_size / 1e6:.1f} MB, "
+          f"ped {(out / 'ped_graph.bin').stat().st_size / 1e6:.1f} MB")
+    print(f"Wrote {out} in {time.time() - t0:,.1f} s")
+
+
+if __name__ == "__main__":
+    main()
