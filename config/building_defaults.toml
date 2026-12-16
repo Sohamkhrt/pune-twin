@@ -1,0 +1,31 @@
+# Starting estimates, unverified. Edit to match Pune.
+levels_m = 3.2            # storey height when only building:levels is mapped
+roof_m = 1.5              # added to levels-based heights
+tiny_area_m2 = 25.0       # footprints smaller than this are sheds or huts
+tiny_height_m = 3.0
+default_height_m = 8.0
+snap_walk_m = 150.0       # farthest walk node a building snaps to
+snap_drive_m = 200.0      # farthest drive link a building snaps to
+
+# Height by building=* when neither height nor levels is mapped.
+[height_by_type]
+house = 7.0
+detached = 7.0
+residential = 9.0
+apartments = 18.0
+commercial = 12.0
+retail = 8.0
+office = 18.0
+industrial = 8.0
+warehouse = 8.0
+shed = 4.0
+hut = 3.0
+school = 10.0
+university = 12.0
+hospital = 15.0
+temple = 8.0
+yes = 8.0
+
+[large_area]              # footprints at least this big (m2) get this many metres more
+min_area_m2 = 1500.0
+extra_height_m = 4.0
