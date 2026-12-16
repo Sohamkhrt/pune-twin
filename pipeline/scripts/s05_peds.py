@@ -33,14 +33,12 @@ from shapely.geometry import LineString, Point, box
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import config, crs, geoparquet, peds  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
+from pune_twin.report_grid import CELL_M, cell_box, cell_key, remove_cells, write_cells  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 from scripts.s03_roads import area_polygon  # noqa: E402
 
 STEPS = {1: "15_peds_mapped", 2: "16_peds_generated", 3: "17_peds_joined", 4: "18_peds_connected"}
 ARM_M = 15.0
-CELL_M = 2000.0
-
-
 def read_inputs(base: Path, area):
     stage, roads, control = base / "stage", base / "roads", base / "control"
     ways = []
@@ -103,7 +101,7 @@ def coverage(g: peds.Graph, info: dict) -> list[dict]:
     acc: dict[tuple[int, int], dict] = {}
 
     def cell(x, y):
-        key = (math.floor(x / CELL_M), math.floor(y / CELL_M))
+        key = cell_key(x, y)
         return acc.setdefault(key, {"cell_x": key[0], "cell_y": key[1], "mapped_m": 0.0, "generated_m": 0.0,
                                     "dead_ends": 0, "stranded": 0})
     for e in g.edges:
@@ -117,7 +115,7 @@ def coverage(g: peds.Graph, info: dict) -> list[dict]:
     for key, c in sorted(acc.items()):
         total = c["mapped_m"] + c["generated_m"]
         out.append({**c, "share_generated": c["generated_m"] / total if total else 0.0,
-                    "geom": box(key[0] * CELL_M, key[1] * CELL_M, (key[0] + 1) * CELL_M, (key[1] + 1) * CELL_M)})
+                    "geom": cell_box(key)})
     return out
 
 
@@ -192,14 +190,10 @@ def main(argv: list[str] | None = None) -> None:
     write_graph(out, g, info, cfg.epsg)
     cells = coverage(g, info) if args.report else None
     if cells:
-        geoparquet.write(out / "report.parquet", {k: [c[k] for c in cells] for k in cells[0] if k != "geom"},
-                         [wkb.dumps(c["geom"]) for c in cells], cfg.epsg, ["Polygon"])
-        pa.csv.write_csv(pa.Table.from_pylist([{k: v for k, v in c.items() if k != "geom"} for c in cells]),
-                         out / "report.csv")
+        write_cells(out, "report", cells, cfg.epsg)
         print(f"Report: {len(cells):,} cells -> {out / 'report.csv'}")
     else:
-        for name in ("report.parquet", "report.csv"):
-            (out / name).unlink(missing_ok=True)   # stale output of an earlier run
+        remove_cells(out, "report")
     print(f"Wrote {out} in {time.time() - t0:,.1f} s")
 
     if args.preview:

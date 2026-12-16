@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import config, geoparquet  # noqa: E402
 from pune_twin import control as ctl  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
+from pune_twin.report_grid import CELL_M, cell_box, cell_key, remove_cells, write_cells  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 from scripts.s03_roads import area_polygon  # noqa: E402
 
@@ -183,24 +184,24 @@ def _tail(g: LineString, m: float = ctl.SIGNAL_REACH_M) -> bytes:
     return wkb.dumps(ops.substring(g, max(0.0, g.length - m), g.length))
 
 
-def coverage(cs: list[ctl.Control], ks: list[ctl.Controller], cell_m: float = 2000.0) -> list[dict]:
+def coverage(cs: list[ctl.Control], ks: list[ctl.Controller], cell_m: float = CELL_M) -> list[dict]:
     acc = defaultdict(Counter)
     seen = set()
     for c in cs:
         if (c.kind, c.control_id) in seen or c.kind == "signal":
             continue
         seen.add((c.kind, c.control_id))
-        acc[(math.floor(c.x / cell_m), math.floor(c.y / cell_m))][c.kind] += 1
+        acc[cell_key(c.x, c.y, cell_m)][c.kind] += 1
     for k in ks:
         if k.junction_id is not None:
-            acc[(math.floor(k.x / cell_m), math.floor(k.y / cell_m))]["sig_" + k.src] += 1
+            acc[cell_key(k.x, k.y, cell_m)]["sig_" + k.src] += 1
     rows = []
     for (cx, cy), n in sorted(acc.items()):
         s = n["sig_osm"] + n["sig_inferred"]
         rows.append({"cell_x": cx, "cell_y": cy, "signal_junctions": s,
                      "share_inferred": n["sig_inferred"] / s if s else 0.0,
                      "crossings": n["crossing"], "calming": n["calming"],
-                     "geom": box(cx * cell_m, cy * cell_m, (cx + 1) * cell_m, (cy + 1) * cell_m)})
+                     "geom": cell_box((cx, cy), cell_m)})
     return rows
 
 
@@ -253,21 +254,17 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Step 3: {len(ks):,} signal controllers, {sum(len(k.phases) for k in ks):,} phases")
 
     write_controls(out, cs, cfg.epsg)
-    for name in ["signals.parquet", "signal_phases.parquet"] * (not ks) + \
-            ["coverage.parquet", "coverage.csv"] * (not args.report):
-        (out / name).unlink(missing_ok=True)   # stale output of an earlier, deeper run
     if ks:
         write_signals(out, ks, cfg.epsg)
-    cells = None
-    if args.report:
-        cells = coverage(cs, ks)
+    else:
+        for name in ("signals.parquet", "signal_phases.parquet"):
+            (out / name).unlink(missing_ok=True)   # stale output of an earlier, deeper run
+    cells = coverage(cs, ks) if args.report else None
     if cells:
-        geoparquet.write(out / "coverage.parquet",
-                         {k: [c[k] for c in cells] for k in cells[0] if k != "geom"},
-                         [wkb.dumps(c["geom"]) for c in cells], cfg.epsg, ["Polygon"])
-        pa.csv.write_csv(pa.Table.from_pylist([{k: v for k, v in c.items() if k != "geom"} for c in cells]),
-                         out / "coverage.csv")
+        write_cells(out, "coverage", cells, cfg.epsg)
         print(f"Report: {len(cells):,} cells -> {out / 'coverage.csv'}")
+    else:
+        remove_cells(out, "coverage")
     print(f"Wrote {out} in {time.time() - t0:,.1f} s")
 
     if args.preview:

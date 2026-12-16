@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import config, geoparquet  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.crs import lonlat_to_utm  # noqa: E402
+from pune_twin.report_grid import write_cells  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 from pune_twin.roads import attrs, junctions, lanes  # noqa: E402
 from pune_twin.roads.report import coverage  # noqa: E402
@@ -338,16 +339,6 @@ def preview_step5(page: Path, marks: dict[str, list[dict]], polys: dict, bbox: B
     return write_preview(page, title, layers, bbox, warnings, base="sat")
 
 
-def write_report(out: Path, cells: list[dict], epsg: int) -> None:
-    keys = [k for k in cells[0] if k != "geom"] if cells else []
-    geoparquet.write(out / "coverage.parquet", {k: [c[k] for c in cells] for k in keys},
-                     [c["geom"].wkb for c in cells], epsg, ["Polygon"])
-    with open(out / "coverage.csv", "w", encoding="utf-8", newline="") as f:
-        f.write(",".join(keys) + "\n")
-        for c in cells:
-            f.write(",".join(f"{c[k]:.3f}" if isinstance(c[k], float) else str(c[k]) for k in keys) + "\n")
-
-
 def preview_report(page: Path, cells: list[dict], bbox: BBox, title: str) -> Path:
     def bucket(v: float) -> str:
         return "under 50 %" if v < 0.5 else "50 to 80 %" if v < 0.8 else "80 to 95 %" if v < 0.95 else "95 % or more"
@@ -436,7 +427,7 @@ def main(argv: list[str] | None = None) -> None:
     cells = None
     if args.report and link_attrs:
         cells = coverage(links, link_attrs)
-        write_report(out, cells, cfg.epsg)
+        write_cells(out, "coverage", cells, cfg.epsg)
         print(f"Report: {len(cells):,} cells -> {out / 'coverage.csv'}")
     print(f"Wrote {out} in {time.time() - t0:,.1f} s")
 
