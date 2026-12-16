@@ -46,9 +46,13 @@ class Graph:
 
     def node_at(self, xy: tuple[float, float]) -> int:
         key = (round(xy[0] * 1000), round(xy[1] * 1000))
-        if key not in self._keys:
-            self._keys[key] = len(self._keys) + 1
-            self.nodes[self._keys[key]] = (xy[0], xy[1])
+        for dx in (0, -1, 1):          # points a rounding step apart are the same node
+            for dy in (0, -1, 1):
+                hit = self._keys.get((key[0] + dx, key[1] + dy))
+                if hit is not None:
+                    return hit
+        self._keys[key] = len(self._keys) + 1
+        self.nodes[self._keys[key]] = (xy[0], xy[1])
         return self._keys[key]
 
     def add_edge(self, coords: list[tuple[float, float]], kind: str, src: str, *, osm_id: int | None = None,
@@ -409,7 +413,7 @@ def _components(g: Graph) -> dict[int, int]:
 
 
 class _Barriers:
-    """Road kerb lines; a connector that crosses one would walk across a road with no crossing."""
+    """Road kerb lines; a connector that crosses one walks across a road, so it becomes a crossing edge."""
 
     def __init__(self, lines: list[list[tuple[float, float]]] | None):
         self.geoms = [LineString(c) for c in lines or [] if len(c) > 1]
@@ -436,61 +440,99 @@ def _weld(g: Graph, comp: dict[int, int], join_m: float, barriers: _Barriers) ->
     layers = g.node_layers()
     same = [bool(layers[ids[i]] & layers[ids[j]]) for i, j in zip(a, b)]   # never weld across layers
     a, b = a[same], b[same]
-    free = [not barriers.blocks(g.nodes[ids[i]], g.nodes[ids[j]]) for i, j in zip(a, b)]
-    a, b = a[free], b[free]
+    over_road = np.array([barriers.blocks(g.nodes[ids[i]], g.nodes[ids[j]]) for i, j in zip(a, b)], dtype=bool)
     d = shapely.distance(pts[a], pts[b])
     parent = {c: c for c in set(comp.values())}
     n = 0
-    for k in d.argsort():
+    for k in np.lexsort((d, over_road)):                  # walkway-to-walkway joins before road crossings
         ca, cb = _find(parent, comp[ids[a[k]]]), _find(parent, comp[ids[b[k]]])
         if ca != cb:
             parent[ca] = cb
-            if g.add_edge([g.nodes[ids[a[k]]], g.nodes[ids[b[k]]]], "footway", "connector"):
+            if g.add_edge([g.nodes[ids[a[k]]], g.nodes[ids[b[k]]]], "crossing" if over_road[k] else "footway",
+                          "connector"):
                 n += 1
     return n
 
 
+def _node_crossings(g: Graph, comp: dict[int, int]) -> int:
+    """Split edges of different components, on the same layer, where they cross without sharing a node."""
+    if len(g.edges) < 2:
+        return 0
+    t = _Targets(g, edges=list(g.edges))
+    ecomp = [comp[e.from_node] for e in t.edges]
+    a, b = t.tree.query(np.array(t.geoms, dtype=object), predicate="intersects")
+    n = 0
+    for i, j in zip(a.tolist(), b.tolist()):
+        if i >= j or ecomp[i] == ecomp[j] or t.edges[i].layer != t.edges[j].layer:
+            continue
+        inter = t.geoms[i].intersection(t.geoms[j])
+        for p in getattr(inter, "geoms", [inter]):
+            if p.geom_type == "Point":
+                q = (p.x, p.y)
+                t.attach(i, q)
+                t.attach(j, q)
+                n += 1
+    t.apply()
+    return n
+
+
 def connect(g: Graph, join_m: float = JOIN_M, barriers: list[list[tuple[float, float]]] | None = None) -> dict:
-    """Join small components to the main one (by length) within join_m; flag dead ends.
+    """Join components into one network where they come within join_m; flag dead ends.
+
+    Nearby nodes are welded first, then each remaining component is attached to the nearest edge of
+    another component (shortest first, never forming a cycle of components). A join that crosses a road
+    kerb gets kind "crossing", any other join kind "footway", both with src "connector".
 
     Returns {"components": node -> component id (after joining), "dead_ends": set of node ids,
-    "joined": connector edges added, "stranded": [{"component","edges","x","y"}]}.
+    "joined": connector edges added, "stranded": [{"component","edges","x","y"}]} where stranded lists the
+    components still apart from the largest one.
     """
     comp = _components(g)
     if not g.edges:
         return {"components": comp, "dead_ends": set(), "joined": 0, "stranded": []}
     bar = _Barriers(barriers)
+    _node_crossings(g, comp)
+    comp = _components(g)
     joined = _weld(g, comp, join_m, bar)
     comp = _components(g)
-    length: dict[int, float] = defaultdict(float)
-    count: dict[int, int] = defaultdict(int)
-    for e in g.edges:
-        length[comp[e.from_node]] += e.length_ground_m
-        count[comp[e.from_node]] += 1
-    main = max(length, key=length.get)
-    t = _Targets(g, edges=[e for e in g.edges if comp[e.from_node] == main])
-    ops, stranded = [], []
-    node_layers = g.node_layers()
-    members: dict[int, list[int]] = defaultdict(list)
-    for n, k in comp.items():
-        members[k].append(n)
-    for c in sorted(set(comp.values()) - {main}):
-        best = None
-        for n in members[c]:
-            hit = t.nearest(g.nodes[n], join_m, node_layers[n])
-            if hit is not None and (best is None or hit[0] < best[0]):
-                best = (hit[0], g.nodes[n], hit[1], hit[2])
-        if best is None or bar.blocks(best[1], best[3]):
-            n0 = members[c][0]
-            stranded.append({"node": n0, "edges": count[c], "x": g.nodes[n0][0], "y": g.nodes[n0][1]})
-        else:
-            ops.append((best[1], t.attach(best[2], best[3])))
+    ids = list(g.nodes)
+    t = _Targets(g, edges=list(g.edges))
+    pts = shapely.points([g.nodes[n] for n in ids])
+    ni, ei = t.tree.query(pts, predicate="dwithin", distance=join_m)
+    ecomp = np.array([comp[e.from_node] for e in t.edges])
+    ncomp = np.array([comp[n] for n in ids])
+    layers = g.node_layers()
+    ok = np.array([ncomp[i] != ecomp[j] and t.edges[j].layer in layers[ids[i]] for i, j in zip(ni, ei)], dtype=bool)
+    ni, ei = ni[ok], ei[ok]
+    foot, q = [], []
+    for i, j in zip(ni, ei):
+        along = t.geoms[j].project(pts[i])
+        q.append(t.geoms[j].interpolate(along))
+        foot.append((q[-1].x, q[-1].y))
+    d = np.array([pts[i].distance(qq) for i, qq in zip(ni, q)])
+    over = np.array([bar.blocks(g.nodes[ids[i]], f) for i, f in zip(ni, foot)], dtype=bool)
+    parent = {c: c for c in set(comp.values())}
+    ops = []
+    for k in np.lexsort((d, over)):
+        ca, cb = _find(parent, int(ncomp[ni[k]])), _find(parent, int(ecomp[ei[k]]))
+        if ca != cb:
+            parent[ca] = cb
+            ops.append((g.nodes[ids[ni[k]]], t.attach(int(ei[k]), foot[k]), bool(over[k])))
     t.apply()
-    joined += sum(1 for a, b in ops if g.add_edge([a, b], "footway", "connector"))
+    joined += sum(1 for a, b, crossing in ops if g.add_edge([a, b], "crossing" if crossing else "footway", "connector"))
     renumber(g)
     deg = _degree(g)
     ends = {n for n in g.nodes if deg[n] == 1}
     comp = _components(g)
-    for s in stranded:
-        s["component"] = comp[s.pop("node")]
+    length: dict[int, float] = defaultdict(float)
+    count: dict[int, int] = defaultdict(int)
+    first: dict[int, int] = {}
+    for e in g.edges:
+        c = comp[e.from_node]
+        length[c] += e.length_ground_m
+        count[c] += 1
+        first.setdefault(c, e.from_node)
+    main = max(length, key=length.get)
+    stranded = [{"component": c, "edges": count[c], "x": g.nodes[first[c]][0], "y": g.nodes[first[c]][1]}
+                for c in sorted(length) if c != main]
     return {"components": comp, "dead_ends": ends, "joined": joined, "stranded": stranded}

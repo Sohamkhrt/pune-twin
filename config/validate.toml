@@ -1,0 +1,13 @@
+# Thresholds for s11_validate. A failing check stops s10_bake (use --force to bake anyway).
+length_sample = 50          # road links sampled for the geodesic length check
+length_tolerance = 0.005    # 0.5 %
+position_tolerance_m = 2.0  # known points must land this close to their true position
+main_component_min = 0.95   # share of nodes the largest component must hold (road and walk graphs)
+seed = 11                   # sampling seed, so a rerun on the same data gives the same report
+
+# Known points (station entrances, junction centres) to check against, once someone surveys them:
+# [[known_point]]
+# name = "Pune station main entrance"
+# lon = 73.8741
+# lat = 18.5289
+# kind = "node"              # the nearest road node must be within position_tolerance_m

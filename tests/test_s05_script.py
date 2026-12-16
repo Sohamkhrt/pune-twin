@@ -53,3 +53,6 @@ def test_s05_pilot_under_budget_and_lower_step_drops_report():
     r = subprocess.run([sys.executable, "-m", "scripts.s05_peds", "--area", "pilot", "--step", "1"],
                        cwd=REPO / "pipeline", capture_output=True, text=True)
     assert r.returncode == 0 and not (out / "report.csv").exists()
+    r = subprocess.run([sys.executable, "-m", "scripts.s05_peds", "--area", "pilot"],   # leave the full graph behind
+                       cwd=REPO / "pipeline", capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]

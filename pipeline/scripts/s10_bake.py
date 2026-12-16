@@ -8,7 +8,7 @@ Chunk files (format in pune_twin/bake.py), one per chunk group at each render ti
     R2 2 km    primary to tertiary roads, ground at 40 m
     R3 4 km    trunk and primary roads, ground at 80 m, building height field
 Graphs for the engine: road_graph.bin (directed CSR, turn bans) and ped_graph.bin (undirected CSR).
-PMTiles for 2D overviews are not written yet: they need an MVT encoder (tippecanoe or a Python one).
+A failed s11_validate report stops the bake unless --force. PMTiles for 2D overviews are not written yet: they need an MVT encoder (tippecanoe or a Python one).
 
 Needs data/<area> from s03 (step 5), s04, s05, s06, s07.
 
@@ -226,6 +226,7 @@ def ped_graph(t: dict, kinds: list[str]) -> bytes:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
+    ap.add_argument("--force", action="store_true", help="bake even if s11_validate failed")
     args = ap.parse_args(argv)
     cfg = load()
     base = config.area_dir(args.area)
@@ -235,6 +236,11 @@ def main(argv: list[str] | None = None) -> None:
     if missing:
         sys.exit(f"{base} incomplete, missing {', '.join(missing)}. Run s03_roads (step 5), s04_control, s05_peds, "
                  f"s06_buildings and s07_terrain with --area {args.area}")
+    report = base / "validate" / "report.json"
+    if report.exists() and json.loads(report.read_text(encoding="utf-8"))["status"] == "fail" and not args.force:
+        sys.exit(f"Validation failed, see {report.with_suffix('.md')}. Fix the data, rerun s11_validate, or use --force")
+    if not report.exists():
+        print(f"Warning: not validated (no {report}); run python -m scripts.s11_validate --area {args.area}")
     t0 = time.time()
     t = read_all(base)
     f = feature_arrays(t)
