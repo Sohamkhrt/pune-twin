@@ -39,6 +39,10 @@ from pune_twin.config import AREAS, load  # noqa: E402
 MINOR = {"service", "track", "busway"}
 CLASS_RANK = {"motorway": 0, "trunk": 0, "primary": 1, "secondary": 2, "tertiary": 3}   # others rank 4 and up
 GROUND_RES = [10.0, 20.0, 40.0, 80.0]
+# Where a value came from, best first: the viewer colours by it (green measured, amber derived, red guessed).
+LANE_SRC = ["osm", "derived", "default"]
+HEIGHT_SRC = ["tag", "levels", "default"]
+PED_SRC = ["mapped", "connector", "generated"]
 CONTROL_KINDS = ["signal", "crossing", "calming", "stop", "give_way", "level_crossing", "toll"]
 # max road rank drawn per tier: 9 = every road, 4 = down to residential, 3 = tertiary, 1 = primary and trunk
 TIER_ROAD_RANK = [9, 4, 3, 1]
@@ -66,7 +70,7 @@ def rings(geoms: list, simple: bool) -> list[np.ndarray]:
 def read_all(base: Path) -> dict:
     t = {}
     cols = ["link_id", "from_node", "to_node", "lanes", "speed_kmh", "width_m", "bridge", "tunnel", "is_minor",
-            "internal", "highway", "length_ground_m", "geometry"]
+            "internal", "highway", "length_ground_m", "src_lanes", "geometry"]
     all_links = pq.read_table(base / "roads" / "links.parquet", columns=cols).to_pylist()
     t["all_links"] = all_links          # internal links join the arms of a chowk: the graph needs them
     links = [r for r in all_links if not r["internal"]]
@@ -76,11 +80,11 @@ def read_all(base: Path) -> dict:
     st = {r["link_id"]: r for r in stt.to_pylist()} if "link_id" in stt.column_names else {}   # empty file: no columns
     t["structures"] = st
     t["buildings"] = pq.read_table(base / "buildings" / "buildings.parquet",
-                                   columns=["osm_id", "height_m", "use_class", "area_m2", "geometry"]).to_pylist()
+                                   columns=["osm_id", "height_m", "height_src", "use_class", "area_m2", "geometry"]).to_pylist()
     t["bld_geoms"] = [wkb.loads(r["geometry"]) for r in t["buildings"]]
     t["ped_edges"] = pq.read_table(base / "peds" / "ped_edges.parquet",
-                                   columns=["edge_id", "from_node", "to_node", "kind", "width_m", "length_ground_m",
-                                            "geometry"]).to_pylist()
+                                   columns=["edge_id", "from_node", "to_node", "kind", "src", "width_m",
+                                            "length_ground_m", "geometry"]).to_pylist()
     t["ped_geoms"] = [wkb.loads(r["geometry"]) for r in t["ped_edges"]]
     t["controls"] = pq.read_table(base / "control" / "controls.parquet", columns=["kind", "geometry"]).to_pylist()
     t["bans"] = pq.read_table(base / "roads" / "turn_bans.parquet", columns=["from_link", "to_link", "via_links"]).to_pylist()
@@ -104,6 +108,7 @@ def feature_arrays(t: dict) -> dict:
           "lanes": np.array([min(l["lanes"] or 0, 255) for l in links], np.uint8),
           "speed": np.array([l["speed_kmh"] or 0 for l in links], np.float32),
           "width": np.array([l["width_m"] or 0 for l in links], np.float32),
+          "src": np.array([LANE_SRC.index(l["src_lanes"]) if l["src_lanes"] in LANE_SRC else 2 for l in links], np.uint8),
           "flags": np.array([l["bridge"] * 1 + l["tunnel"] * 2 + l["is_minor"] * 4 for l in links], np.uint8),
           "zs": np.array([t["structures"].get(l["link_id"], {}).get("z_start", np.nan) for l in links], np.float32),
           "ze": np.array([t["structures"].get(l["link_id"], {}).get("z_end", np.nan) for l in links], np.float32),
@@ -116,12 +121,14 @@ def feature_arrays(t: dict) -> dict:
           "h": np.array([b["height_m"] for b in t["buildings"]], np.float32),
           "use": np.array([USE_CLASSES.index(b["use_class"]) if b["use_class"] in USE_CLASSES else len(USE_CLASSES) - 1
                            for b in t["buildings"]], np.uint8),
+          "src": np.array([HEIGHT_SRC.index(b["height_src"]) if b["height_src"] in HEIGHT_SRC else 2 for b in t["buildings"]], np.uint8),
           "area": np.array([b["area_m2"] for b in t["buildings"]]), "x": shapely.get_x(c), "y": shapely.get_y(c),
           "geoms": t["bld_geoms"]}
     pg = np.array(t["ped_geoms"], dtype=object)
     pm = shapely.line_interpolate_point(pg, 0.5, normalized=True)
     kinds = sorted({e["kind"] for e in t["ped_edges"]})
     pd = {"kind": np.array([kinds.index(e["kind"]) for e in t["ped_edges"]], np.uint8),
+          "src": np.array([PED_SRC.index(e["src"]) if e["src"] in PED_SRC else 2 for e in t["ped_edges"]], np.uint8),
           "width": np.array([e["width_m"] for e in t["ped_edges"]], np.float32),
           "x": shapely.get_x(pm), "y": shapely.get_y(pm), "parts": [np.asarray(g.coords) for g in t["ped_geoms"]]}
     cp = [wkb.loads(r["geometry"]) for r in t["controls"]]
@@ -139,20 +146,20 @@ def chunk_sections(tier: int, cx: int, cy: int, size: float, f: dict, sel: dict,
         rd = f["rd"]
         p = bake.polylines([rd["parts"][k] for k in i], o)
         s.update({"rd_id": rd["id"][i], "rd_from": rd["from"][i], "rd_to": rd["to"][i], "rd_lanes": rd["lanes"][i],
-                  "rd_speed": rd["speed"][i], "rd_width": rd["width"][i], "rd_flags": rd["flags"][i],
+                  "rd_speed": rd["speed"][i], "rd_src": rd["src"][i], "rd_width": rd["width"][i], "rd_flags": rd["flags"][i],
                   "rd_zs": rd["zs"][i], "rd_ze": rd["ze"][i], "rd_start": p["start"], "rd_count": p["count"],
                   "rd_xy": p["xy"]})
     i = sel["bd"]
     if len(i):
         bd = f["bd"]
         p = bake.polylines(rings([bd["geoms"][k] for k in i], tier > 0), o)
-        s.update({"bd_id": bd["id"][i], "bd_h": bd["h"][i], "bd_use": bd["use"][i], "bd_start": p["start"],
+        s.update({"bd_id": bd["id"][i], "bd_h": bd["h"][i], "bd_use": bd["use"][i], "bd_src": bd["src"][i], "bd_start": p["start"],
                   "bd_count": p["count"], "bd_xy": p["xy"]})
     i = sel["pd"]
     if len(i):
         pd = f["pd"]
         p = bake.polylines([pd["parts"][k] for k in i], o)
-        s.update({"pd_kind": pd["kind"][i], "pd_width": pd["width"][i], "pd_start": p["start"],
+        s.update({"pd_kind": pd["kind"][i], "pd_src": pd["src"][i], "pd_width": pd["width"][i], "pd_start": p["start"],
                   "pd_count": p["count"], "pd_xy": p["xy"]})
     i = sel["ct"]
     if len(i):
@@ -335,7 +342,7 @@ def main(argv: list[str] | None = None) -> None:
     out = base / "bake"
     manifest = {"version": bake.VERSION, "epsg": cfg.epsg, "origin": [cfg.origin_easting, cfg.origin_northing],
                 "grid_n": bake.GRID_N, "tiers": [], "ped_kinds": f["ped_kinds"], "use_classes": USE_CLASSES,
-                "control_kinds": CONTROL_KINDS}
+                "control_kinds": CONTROL_KINDS, "provenance": {"road_lanes": LANE_SRC, "building_height": HEIGHT_SRC, "walkway": PED_SRC}}
     for tier, size in enumerate(cfg.lod_group_sizes_m[:4]):
         d = out / f"r{tier}"
         d.mkdir(parents=True, exist_ok=True)
