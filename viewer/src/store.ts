@@ -32,6 +32,8 @@ interface Entry {
 }
 
 const material = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
+// Ground is pushed slightly back so roads and walkways on it never z-fight, whatever the distance.
+const groundMaterial = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
 const poleGeo = new BoxGeometry(1, 1, 1);
 const CONTROL_STYLE: Record<string, { h: number; w: number; color: number }> = {
   signal: { h: 5, w: 0.5, color: 0xff3b30 },
@@ -125,7 +127,7 @@ export class Store {
     g.position.set(c.origin[0] - this.manifest.origin[0], 0, -(c.origin[1] - this.manifest.origin[1]));
     for (const m of [c.ground, c.roads, c.peds, c.buildings]) {
       if (!m) continue;
-      const mesh = new Mesh(geometry(m), material);
+      const mesh = new Mesh(geometry(m), m === c.ground ? groundMaterial : material);
       mesh.matrixAutoUpdate = false;
       if (this.provenance) mesh.geometry.setAttribute("color", mesh.geometry.userData.prov);
       g.add(mesh);

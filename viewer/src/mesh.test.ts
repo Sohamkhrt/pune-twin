@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pack, unpack } from "./chunk";
-import { buildChunk, cleanGround, GRID_N, groundMesh, ribbons, sampleGrid } from "./mesh";
+import { buildChunk, cleanGround, densify, GRID_N, groundMesh, ribbons, sampleGrid } from "./mesh";
 
 const flat = (h: number) => new Float32Array(GRID_N * GRID_N).fill(h);
 
@@ -33,6 +33,30 @@ describe("ground", () => {
     const hf = flat(0);
     hf[0] = 40;
     expect(groundMesh(flat(600), 500, hf).pos[1]).toBe(640);
+  });
+});
+
+describe("ground sampling and densify", () => {
+  it("matches the triangles the ground mesh draws, not a bilinear blend", () => {
+    const g = flat(0);
+    g[GRID_N + 1] = 10; // one raised vertex at row 1, column 1 (step 10 m: x 10, y 10)
+    // inside cell (0,0): vertex (1,1) is the far corner, so the lower triangle is flat and the upper one slopes up to it
+    expect(sampleGrid(g, 500, 4, 4)).toBe(0);
+    expect(sampleGrid(g, 500, 8, 8)).toBeCloseTo(6, 5); // upper triangle: h11 only reaches the far corner
+  });
+
+  it("splits long segments", () => {
+    const d = densify(new Float32Array([0, 0, 35, 0]), 0, 2, 10);
+    expect(d.length / 2).toBe(5);
+    expect(d[2]).toBeCloseTo(8.75, 5);
+  });
+
+  it("ribbons follow a ground bump between the original vertices", () => {
+    const g = flat(0);
+    g[GRID_N * 0 + 1] = 5; // bump at x = 10 on row 0
+    const m = ribbons(new Float32Array([0, 0, 20, 0]), new Uint32Array([0]), new Uint32Array([2]), () => 2, () => [1, 1, 1], () => [1, 1, 1],
+      (_i, x, y) => sampleGrid(g, 500, x, y), 10)!;
+    expect(Math.max(...Array.from({ length: m.pos.length / 3 }, (_, i) => m.pos[3 * i + 1]!))).toBe(5);
   });
 });
 
@@ -95,7 +119,7 @@ describe("buildChunk", () => {
     const s = { ...sections, rd_flags: { dtype: "u8", data: [1] }, rd_zs: { dtype: "f32", data: [620] }, rd_ze: { dtype: "f32", data: [630] } };
     const c = buildChunk(unpack(pack(s)), 0, []);
     expect(c.roads!.pos[1]).toBe(620);
-    expect(c.roads!.pos[3 * 2 + 1]).toBe(630);
+    expect(c.roads!.pos[c.roads!.pos.length - 2]).toBe(630); // last vertex, after the 100 m link is split into 10 m pieces
   });
 
   it("builds terrain only for an empty chunk", () => {

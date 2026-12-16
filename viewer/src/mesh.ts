@@ -35,7 +35,7 @@ const f32 = (s: Sections, k: string) => s[k] as Float32Array | undefined;
 const u8 = (s: Sections, k: string) => s[k] as Uint8Array | undefined;
 const u32 = (s: Sections, k: string) => s[k] as Uint32Array | undefined;
 
-/** Bilinear height from a GRID_N x GRID_N grid covering [0, size]^2. Clamps outside. */
+/** Height on the ground mesh itself: the same triangles groundMesh draws (diagonal from (c+1, r) to (c, r+1)). Clamps outside. */
 export function sampleGrid(g: Float32Array, size: number, x: number, y: number): number {
   const step = size / (GRID_N - 1);
   const fx = Math.min(Math.max(x / step, 0), GRID_N - 1);
@@ -45,9 +45,26 @@ export function sampleGrid(g: Float32Array, size: number, x: number, y: number):
   const tx = fx - c;
   const ty = fy - r;
   const at = (rr: number, cc: number) => g[rr * GRID_N + cc]!;
-  return (
-    at(r, c) * (1 - tx) * (1 - ty) + at(r, c + 1) * tx * (1 - ty) + at(r + 1, c) * (1 - tx) * ty + at(r + 1, c + 1) * tx * ty
-  );
+  const h00 = at(r, c);
+  const h10 = at(r, c + 1);
+  const h01 = at(r + 1, c);
+  if (tx + ty <= 1) return h00 + tx * (h10 - h00) + ty * (h01 - h00);
+  const h11 = at(r + 1, c + 1);
+  return h11 + (1 - tx) * (h01 - h11) + (1 - ty) * (h10 - h11);
+}
+
+/** Insert points so no segment is longer than maxSeg (a long road segment would cut through terrain between its vertices). */
+export function densify(xy: Float32Array, s: number, n: number, maxSeg: number): number[] {
+  const out: number[] = [xy[2 * s]!, xy[2 * s + 1]!];
+  for (let k = 1; k < n; k++) {
+    const x0 = xy[2 * (s + k - 1)]!;
+    const y0 = xy[2 * (s + k - 1) + 1]!;
+    const x1 = xy[2 * (s + k)]!;
+    const y1 = xy[2 * (s + k) + 1]!;
+    const parts = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / maxSeg));
+    for (let j = 1; j <= parts; j++) out.push(x0 + ((x1 - x0) * j) / parts, y0 + ((y1 - y0) * j) / parts);
+  }
+  return out;
 }
 
 /** Ground samples with NaN (no DEM) replaced by the mean of the valid ones (0 if none). */
@@ -147,28 +164,30 @@ export function ribbons(
   color: (i: number) => readonly [number, number, number],
   prov: (i: number) => readonly [number, number, number],
   heightAt: (i: number, x: number, y: number, t: number) => number,
+  maxSeg = Infinity,
 ): MeshData | null {
   const b = new Builder();
   for (let i = 0; i < start.length; i++) {
-    const n = count[i]!;
-    const s = start[i]!;
-    if (n < 2) continue;
+    if (count[i]! < 2) continue;
+    const pts = Float32Array.from(densify(xy, start[i]!, count[i]!, maxSeg));
+    const n = pts.length / 2;
+    const s = 0;
     const w = width(i) / 2;
     const c = color(i);
     const pv = prov(i);
     const lens = [0];
     for (let k = 1; k < n; k++) {
-      lens.push(lens[k - 1]! + Math.hypot(xy[2 * (s + k)]! - xy[2 * (s + k - 1)]!, xy[2 * (s + k) + 1]! - xy[2 * (s + k - 1) + 1]!));
+      lens.push(lens[k - 1]! + Math.hypot(pts[2 * (s + k)]! - pts[2 * (s + k - 1)]!, pts[2 * (s + k) + 1]! - pts[2 * (s + k - 1) + 1]!));
     }
     const total = lens[n - 1]! || 1;
     const base = b.pos.length / 3;
     for (let k = 0; k < n; k++) {
-      const x = xy[2 * (s + k)]!;
-      const y = xy[2 * (s + k) + 1]!;
-      const px = xy[2 * (s + Math.max(k - 1, 0))]!;
-      const py = xy[2 * (s + Math.max(k - 1, 0)) + 1]!;
-      const qx = xy[2 * (s + Math.min(k + 1, n - 1))]!;
-      const qy = xy[2 * (s + Math.min(k + 1, n - 1)) + 1]!;
+      const x = pts[2 * (s + k)]!;
+      const y = pts[2 * (s + k) + 1]!;
+      const px = pts[2 * (s + Math.max(k - 1, 0))]!;
+      const py = pts[2 * (s + Math.max(k - 1, 0)) + 1]!;
+      const qx = pts[2 * (s + Math.min(k + 1, n - 1))]!;
+      const qy = pts[2 * (s + Math.min(k + 1, n - 1)) + 1]!;
       let dx = qx - px;
       let dy = qy - py;
       const d = Math.hypot(dx, dy) || 1;
@@ -275,6 +294,7 @@ export function buildChunk(s: Sections, tier: number, pedKinds: string[]): Chunk
         const z = ze[i]!;
         return Number.isFinite(a) && Number.isFinite(z) ? a + (z - a) * t : gAt(x, y) + LIFT[tier]!;
       },
+      size / (GRID_N - 1),
     );
   }
 
@@ -293,6 +313,7 @@ export function buildChunk(s: Sections, tier: number, pedKinds: string[]): Chunk
       (i) => (kind[i] === crossing ? ZEBRA : WALK),
       (i) => PROV[Math.min(psrc ? psrc[i]! : 2, 2)]!,
       (_i, x, y) => gAt(x, y) + LIFT[tier]! + PED_EXTRA,
+      size / (GRID_N - 1),
     );
   }
 
