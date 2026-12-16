@@ -1,0 +1,29 @@
+# Starting estimates, unverified. Edit to match Pune.
+# Generated sidewalks: a road class with `generate = true` gets one per side where none is mapped.
+# sidewalk_width_m: width of the generated walkway.
+
+walk_width_m = 1.2        # width of a mapped ped way with no width tag
+
+[primary]
+generate = true
+sidewalk_width_m = 1.5
+
+[secondary]
+generate = true
+sidewalk_width_m = 1.5
+
+[tertiary]
+generate = true
+sidewalk_width_m = 1.5
+
+[unclassified]
+generate = true
+sidewalk_width_m = 1.2
+
+[residential]
+generate = true
+sidewalk_width_m = 1.2
+
+[living_street]
+generate = true
+sidewalk_width_m = 1.2
