@@ -1,0 +1,43 @@
+"""s05 connectivity and dead ends."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipeline"))
+from pune_twin import peds  # noqa: E402
+
+X0, Y0 = 400000.0, 2000000.0
+
+
+def way(oid, pts):
+    return {"osm_id": oid, "tags": {"highway": "footway"}, "coords": [(X0 + x, Y0 + y) for x, y in pts]}
+
+
+def test_small_component_joined_within_25m():
+    g = peds.build_mapped([way(1, [(0, 0), (200, 0)]), way(2, [(100, 15), (100, 40)])])
+    r = peds.connect(g)
+    assert r["joined"] == 1 and len(set(r["components"].values())) == 1 and r["stranded"] == []
+
+
+def test_component_beyond_25m_stranded_and_reported():
+    g = peds.build_mapped([way(1, [(0, 0), (200, 0)]), way(2, [(100, 80), (100, 100)])])
+    r = peds.connect(g)
+    assert r["joined"] == 0 and len(r["stranded"]) == 1 and r["stranded"][0]["edges"] == 1
+    assert len(set(r["components"].values())) == 2
+
+
+def test_dead_end_flagged_degree_one():
+    g = peds.build_mapped([way(1, [(0, 0), (50, 0), (100, 0)]), way(2, [(50, 0), (50, 30)])])
+    r = peds.connect(g)
+    assert len(r["dead_ends"]) == 3
+
+
+def test_empty_graph_returns_empty_result():
+    r = peds.connect(peds.Graph())
+    assert r == {"components": {}, "dead_ends": set(), "joined": 0, "stranded": []}
+
+
+def test_loop_way_no_dead_end():
+    g = peds.build_mapped([way(1, [(0, 0), (30, 0), (30, 30), (0, 0)])])
+    assert peds.connect(g)["dead_ends"] == set()

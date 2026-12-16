@@ -246,9 +246,9 @@ CROSSING_SKIP_M = 20.0
 class _Targets:
     """Nearest-edge lookup over a fixed set of edges; collects cuts and applies them together."""
 
-    def __init__(self, g: Graph, kinds: set[str]):
+    def __init__(self, g: Graph, kinds: set[str] | None = None, edges: list[Edge] | None = None):
         self.g = g
-        self.edges = [e for e in g.edges if e.kind in kinds]
+        self.edges = edges if edges is not None else [e for e in g.edges if e.kind in kinds]
         self.geoms = [LineString(e.coords) for e in self.edges]
         self.tree = shapely.STRtree(self.geoms) if self.geoms else None
         self.cuts: dict[int, list[tuple[float, float]]] = defaultdict(list)
@@ -374,3 +374,59 @@ def generate_crossings(g: Graph, signals: list[dict], arms: dict[int, list[dict]
             n += 1
     renumber(g)
     return n
+
+
+# --- connectivity ------------------------------------------------------------------------------
+
+JOIN_M = 25.0
+
+
+def _components(g: Graph) -> dict[int, int]:
+    parent = {n: n for n in g.nodes}
+
+    def find(n: int) -> int:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+    for e in g.edges:
+        parent[find(e.from_node)] = find(e.to_node)
+    roots: dict[int, int] = {}
+    return {n: roots.setdefault(find(n), len(roots) + 1) for n in g.nodes}
+
+
+def connect(g: Graph, join_m: float = JOIN_M) -> dict:
+    """Join small components to the main one (by length) within join_m; flag dead ends.
+
+    Returns {"components": node -> component id (after joining), "dead_ends": set of node ids,
+    "joined": connector edges added, "stranded": [{"component","edges","x","y"}]}.
+    """
+    comp = _components(g)
+    if not g.edges:
+        return {"components": comp, "dead_ends": set(), "joined": 0, "stranded": []}
+    length: dict[int, float] = defaultdict(float)
+    count: dict[int, int] = defaultdict(int)
+    for e in g.edges:
+        length[comp[e.from_node]] += e.length_ground_m
+        count[comp[e.from_node]] += 1
+    main = max(length, key=length.get)
+    t = _Targets(g, edges=[e for e in g.edges if comp[e.from_node] == main])
+    ops, stranded = [], []
+    for c in sorted(set(comp.values()) - {main}):
+        best = None
+        for n in (n for n, k in comp.items() if k == c):
+            hit = t.nearest(g.nodes[n], join_m)
+            if hit is not None and (best is None or hit[0] < best[0]):
+                best = (hit[0], g.nodes[n], hit[1], hit[2])
+        if best is None:
+            xs = next(g.nodes[n] for n, k in comp.items() if k == c)
+            stranded.append({"component": c, "edges": count[c], "x": xs[0], "y": xs[1]})
+        else:
+            ops.append((best[1], t.attach(best[2], best[3])))
+    t.apply()
+    joined = sum(1 for a, b in ops if g.add_edge([a, b], "footway", "connector"))
+    renumber(g)
+    deg = _degree(g)
+    ends = {n for n in g.nodes if deg[n] == 1}
+    comp = _components(g)
+    return {"components": comp, "dead_ends": ends, "joined": joined, "stranded": stranded}
