@@ -60,6 +60,17 @@ describe("ground sampling and densify", () => {
   });
 });
 
+describe("ribbons on a cross slope", () => {
+  it("each edge takes the ground height where it is", () => {
+    const g = flat(0);
+    for (let r = 0; r < GRID_N; r++) for (let c = 0; c < GRID_N; c++) g[r * GRID_N + c] = r; // rises 1 m per 10 m going north
+    const m = ribbons(new Float32Array([100, 100, 200, 100]), new Uint32Array([0]), new Uint32Array([2]), () => 20, () => [1, 1, 1], () => [1, 1, 1],
+      (_i, x, y) => sampleGrid(g, 500, x, y), 10)!;
+    const ys = Array.from({ length: m.pos.length / 3 }, (_, i) => [m.pos[3 * i + 1]!, -m.pos[3 * i + 2]!]);
+    for (const [h, north] of ys) expect(h).toBeCloseTo(north! / 10, 4); // 90 m edge is 9 m high, 110 m edge 11 m
+  });
+});
+
 describe("ribbons", () => {
   it("makes a quad strip of the requested width", () => {
     const xy = new Float32Array([0, 0, 10, 0, 20, 0]);
@@ -103,7 +114,7 @@ describe("buildChunk", () => {
   it("builds roads on the ground, an extruded building and a control point", () => {
     const c = buildChunk(unpack(pack(sections)), 0, ["crossing"]);
     expect(c.origin).toEqual([369000, 2046000]);
-    expect(c.roads!.pos[1]).toBeCloseTo(600.12, 3); // lane count 2 -> 6.6 m wide, draped 12 cm above ground
+    expect(c.roads!.pos[1]).toBeCloseTo(600.25, 3); // lane count 2 -> 6.6 m wide, draped 25 cm above ground
     expect(c.buildings!.pos.length / 3).toBe(4 * 4 + 4); // four wall quads and a four-corner roof
     expect(c.buildings!.idx.length).toBe(4 * 6 + 2 * 3);
     const top = Math.max(...Array.from({ length: c.buildings!.pos.length / 3 }, (_, i) => c.buildings!.pos[3 * i + 1]!));

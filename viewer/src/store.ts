@@ -32,8 +32,8 @@ interface Entry {
 }
 
 const material = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
-// Ground is pushed slightly back so roads and walkways on it never z-fight, whatever the distance.
-const groundMaterial = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
+// (polygonOffset has no effect with the logarithmic depth buffer, so roads are lifted in the geometry instead: see LIFT.)
+const groundMaterial = material;
 const poleGeo = new BoxGeometry(1, 1, 1);
 const CONTROL_STYLE: Record<string, { h: number; w: number; color: number }> = {
   signal: { h: 5, w: 0.5, color: 0xff3b30 },

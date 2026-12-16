@@ -7,7 +7,7 @@ import type { Sections } from "./chunk";
 
 export const GRID_N = 51;
 /** Lift above the ground per tier: coarser ground meshes cut corners, so ribbons sit higher to stay visible. */
-export const LIFT = [0.12, 0.6, 1.5, 3];
+export const LIFT = [0.25, 0.7, 1.6, 3.2];
 const PED_EXTRA = 0.08;
 
 export interface MeshData {
@@ -193,9 +193,10 @@ export function ribbons(
       const d = Math.hypot(dx, dy) || 1;
       dx /= d;
       dy /= d;
-      const z = heightAt(i, x, y, lens[k]! / total);
-      b.vertex(x - dy * w, z, -(y + dx * w), 0, 1, 0, c, pv);
-      b.vertex(x + dy * w, z, -(y - dx * w), 0, 1, 0, c, pv);
+      // Each edge is sampled where it actually is: on a cross slope the centre height would bury one edge.
+      const t = lens[k]! / total;
+      b.vertex(x - dy * w, heightAt(i, x - dy * w, y + dx * w, t), -(y + dx * w), 0, 1, 0, c, pv);
+      b.vertex(x + dy * w, heightAt(i, x + dy * w, y - dx * w, t), -(y - dx * w), 0, 1, 0, c, pv);
     }
     for (let k = 0; k < n - 1; k++) {
       const a = base + 2 * k;
