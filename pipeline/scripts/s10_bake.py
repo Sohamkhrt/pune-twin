@@ -8,6 +8,7 @@ Chunk files (format in pune_twin/bake.py), one per chunk group at each render ti
     R2 2 km    primary to tertiary roads, ground at 40 m
     R3 4 km    trunk and primary roads, ground at 80 m, building height field
 Graphs for the engine: road_graph.bin (directed CSR, turn bans) and ped_graph.bin (undirected CSR).
+Timetables: transit.bin (stops, route patterns as link chains, trips and stop times) when s08_transit has run.
 A failed s11_validate report stops the bake unless --force. PMTiles for 2D overviews are not written yet: they need an MVT encoder (tippecanoe or a Python one).
 
 Needs data/<area> from s03 (step 5), s04, s05, s06, s07.
@@ -237,6 +238,46 @@ def ped_graph(t: dict, kinds: list[str]) -> bytes:
                       "pg_width": wd[order]})
 
 
+def transit_bin(base: Path, origin: tuple[float, float]) -> tuple[bytes, dict] | None:
+    """Stops, route patterns (link chains) and timetabled trips in CSR form; None when s08 has not run."""
+    d = base / "transit"
+    if not (d / "trips.parquet").exists():
+        return None
+    stops = pq.read_table(d / "stops.parquet", columns=["stop_id", "link_id", "offset_m", "geometry"]).to_pylist()
+    sidx = {s["stop_id"]: i for i, s in enumerate(stops)}
+    pts = [wkb.loads(s["geometry"]) for s in stops]
+    sl = pq.read_table(d / "shape_links.parquet").to_pylist()
+    chains: dict[str, list[int]] = {}
+    for r in sorted(sl, key=lambda r: (r["shape_id"], r["seq"])):
+        chains.setdefault(r["shape_id"], []).append(r["link_id"])
+    shapes = sorted(chains)
+    sh_i = {s: i for i, s in enumerate(shapes)}
+    trips = [t for t in pq.read_table(d / "trips.parquet").to_pylist() if t["shape_id"] in sh_i]
+    routes = sorted({t["route_id"] for t in trips})
+    services = sorted({t["service_id"] for t in trips})
+    t_i = {t["trip_id"]: i for i, t in enumerate(trips)}
+    st = [r for r in pq.read_table(d / "stop_times.parquet").to_pylist() if r["trip_id"] in t_i and r["stop_id"] in sidx]
+    st.sort(key=lambda r: (t_i[r["trip_id"]], r["stop_seq"]))
+    cnt = np.bincount([t_i[r["trip_id"]] for r in st], minlength=len(trips))
+    off = lambda c: np.concatenate([[0], np.cumsum(c)]).astype(np.uint32)       # noqa: E731
+    sec = {
+        "tr_stop_link": np.array([s["link_id"] for s in stops], np.int64),
+        "tr_stop_off": np.array([0.0 if s["offset_m"] != s["offset_m"] else s["offset_m"] for s in stops], np.float32),
+        "tr_stop_xy": np.array([[p.x - origin[0], p.y - origin[1]] for p in pts], np.float32).ravel(),
+        "tr_pat_off": off([len(chains[s]) for s in shapes]),
+        "tr_pat_link": np.array([l for s in shapes for l in chains[s]], np.int64),
+        "tr_trip_pat": np.array([sh_i[t["shape_id"]] for t in trips], np.uint32),
+        "tr_trip_route": np.array([routes.index(t["route_id"]) for t in trips], np.uint32),
+        "tr_trip_service": np.array([services.index(t["service_id"]) for t in trips], np.uint8),
+        "tr_trip_dir": np.array([t["direction_id"] for t in trips], np.uint8),
+        "tr_st_off": off(cnt),
+        "tr_st_stop": np.array([sidx[r["stop_id"]] for r in st], np.uint32),
+        "tr_st_arr": np.array([r["arrival_s"] for r in st], np.int32),
+        "tr_st_dep": np.array([r["departure_s"] for r in st], np.int32)}
+    meta = {"stops": [s["stop_id"] for s in stops], "patterns": shapes, "routes": routes, "services": services}
+    return bake.pack(sec), meta
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
@@ -281,6 +322,12 @@ def main(argv: list[str] | None = None) -> None:
         manifest["tiers"].append({"tier": tier, "size_m": size, "chunks": sorted(f"{k[0]}_{k[1]}" for k in groups),
                                   "bytes": total})
         print(f"R{tier}: {len(groups):,} chunks of {size} m, {total / 1e6:,.1f} MB")
+    tb = transit_bin(base, (cfg.origin_easting, cfg.origin_northing))
+    if tb:
+        (out / "transit.bin").write_bytes(tb[0])
+        manifest["transit"] = tb[1]
+    else:
+        print("No transit data (run s08_transit); transit.bin not written")
     (out / "road_graph.bin").write_bytes(road_graph(t))
     (out / "ped_graph.bin").write_bytes(ped_graph(t, f["ped_kinds"]))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")

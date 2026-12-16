@@ -129,3 +129,18 @@ def test_motorway_ranks_with_trunk_and_ground_only_chunks_exist():
          "bd": {"area": np.zeros(0), "x": np.zeros(0), "y": np.zeros(0)},
          "pd": {"x": np.zeros(0), "y": np.zeros(0)}, "ct": {"x": np.zeros(0), "y": np.zeros(0)}}
     assert set(s10_bake.select(2, 2000.0, f, (0.0, 0.0, 3000.0, 1000.0))) == {(0, 0), (1, 0)}
+
+
+def test_pilot_transit_bin_is_consistent():
+    import json
+    from pune_twin import config
+    base = config.area_dir("pilot") / "bake"
+    if not (base / "transit.bin").exists():
+        pytest.skip("needs data/pilot/bake/transit.bin (run s08_transit then s10_bake)")
+    s = bake.unpack((base / "transit.bin").read_bytes())
+    meta = json.loads((base / "manifest.json").read_text())["transit"]
+    assert len(s["tr_stop_link"]) == len(meta["stops"]) and len(s["tr_stop_xy"]) == 2 * len(meta["stops"])
+    assert s["tr_pat_off"][-1] == len(s["tr_pat_link"]) and len(s["tr_pat_off"]) == len(meta["patterns"]) + 1
+    assert s["tr_st_off"][-1] == len(s["tr_st_stop"]) and len(s["tr_st_off"]) == len(s["tr_trip_pat"]) + 1
+    assert s["tr_st_stop"].max() < len(meta["stops"]) and s["tr_trip_pat"].max() < len(meta["patterns"])
+    assert s["tr_trip_route"].max() < len(meta["routes"]) and (np.diff(s["tr_st_off"].astype(np.int64)) >= 0).all()
