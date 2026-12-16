@@ -34,7 +34,7 @@ from pune_twin.buildings import USE_CLASSES  # noqa: E402
 from pune_twin.config import AREAS, load  # noqa: E402
 
 MINOR = {"service", "track", "busway"}
-CLASS_RANK = {"trunk": 0, "primary": 1, "secondary": 2, "tertiary": 3}   # others rank 4 and up
+CLASS_RANK = {"motorway": 0, "trunk": 0, "primary": 1, "secondary": 2, "tertiary": 3}   # others rank 4 and up
 GROUND_RES = [10.0, 20.0, 40.0, 80.0]
 CONTROL_KINDS = ["signal", "crossing", "calming", "stop", "give_way", "level_crossing", "toll"]
 # max road rank drawn per tier: 9 = every road, 4 = down to residential, 3 = tertiary, 1 = primary and trunk
@@ -64,11 +64,13 @@ def read_all(base: Path) -> dict:
     t = {}
     cols = ["link_id", "from_node", "to_node", "lanes", "speed_kmh", "width_m", "bridge", "tunnel", "is_minor",
             "internal", "highway", "length_ground_m", "geometry"]
-    links = [r for r in pq.read_table(base / "roads" / "links.parquet", columns=cols).to_pylist() if not r["internal"]]
+    all_links = pq.read_table(base / "roads" / "links.parquet", columns=cols).to_pylist()
+    t["all_links"] = all_links          # internal links join the arms of a chowk: the graph needs them
+    links = [r for r in all_links if not r["internal"]]
     t["links"] = links
     t["link_geoms"] = [wkb.loads(r["geometry"]) for r in links]
-    st = {r["link_id"]: r for r in pq.read_table(base / "terrain" / "structures.parquet",
-                                                 columns=["link_id", "z_start", "z_end"]).to_pylist()}
+    stt = pq.read_table(base / "terrain" / "structures.parquet")
+    st = {r["link_id"]: r for r in stt.to_pylist()} if "link_id" in stt.column_names else {}   # empty file: no columns
     t["structures"] = st
     t["buildings"] = pq.read_table(base / "buildings" / "buildings.parquet",
                                    columns=["osm_id", "height_m", "use_class", "area_m2", "geometry"]).to_pylist()
@@ -140,7 +142,7 @@ def chunk_sections(tier: int, cx: int, cy: int, size: float, f: dict, sel: dict,
     i = sel["bd"]
     if len(i):
         bd = f["bd"]
-        p = bake.polylines(rings([bd["geoms"][k] for k in i], BUILDING_MIN_AREA[tier] and tier > 0), o)
+        p = bake.polylines(rings([bd["geoms"][k] for k in i], tier > 0), o)
         s.update({"bd_id": bd["id"][i], "bd_h": bd["h"][i], "bd_use": bd["use"][i], "bd_start": p["start"],
                   "bd_count": p["count"], "bd_xy": p["xy"]})
     i = sel["pd"]
@@ -163,8 +165,8 @@ def chunk_sections(tier: int, cx: int, cy: int, size: float, f: dict, sel: dict,
     return s
 
 
-def select(tier: int, size: float, f: dict) -> dict[tuple[int, int], dict]:
-    """Per chunk: indices of the features this tier draws there."""
+def select(tier: int, size: float, f: dict, bounds: tuple[float, float, float, float]) -> dict[tuple[int, int], dict]:
+    """Per chunk: indices of the features this tier draws there. Every chunk over the ground grid gets an entry."""
     rd, bd, pd, ct = f["rd"], f["bd"], f["pd"], f["ct"]
     pick = {"rd": np.nonzero(rd["rank"] <= TIER_ROAD_RANK[tier])[0]}
     min_area = BUILDING_MIN_AREA[tier]
@@ -176,17 +178,26 @@ def select(tier: int, size: float, f: dict) -> dict[tuple[int, int], dict]:
         ix = pick[k]
         for key, idx in bake.group_by_chunk(*bake.chunk_ids(src["x"][ix], src["y"][ix], size)).items():
             groups.setdefault(key, {n: np.zeros(0, int) for n in ("rd", "bd", "pd", "ct")})[k] = ix[idx]
+    x0, y0, x1, y1 = bounds
+    for cx in range(int(np.floor(x0 / size)), int(np.ceil(x1 / size))):
+        for cy in range(int(np.floor(y0 / size)), int(np.ceil(y1 / size))):
+            groups.setdefault((cx, cy), {n: np.zeros(0, int) for n in ("rd", "bd", "pd", "ct")})
     if tier == 3:
         allb = bake.group_by_chunk(*bake.chunk_ids(bd["x"], bd["y"], size))
-        for key, idx in allb.items():
+        for key in allb:
             groups.setdefault(key, {n: np.zeros(0, int) for n in ("rd", "bd", "pd", "ct")})
         for key in groups:
             groups[key]["bd_all"] = allb.get(key, np.zeros(0, int))
     return groups
 
 
+def ground_bounds(g: tr.Grid) -> tuple[float, float, float, float]:
+    h, w = g.z.shape
+    return g.transform.c, g.transform.f - h * g.transform.a, g.transform.c + w * g.transform.a, g.transform.f
+
+
 def road_graph(t: dict) -> bytes:
-    links = t["links"]
+    links = t["all_links"]
     fr = np.array([l["from_node"] for l in links], np.int64)
     to = np.array([l["to_node"] for l in links], np.int64)
     nodes, inv = np.unique(np.concatenate([fr, to]), return_inverse=True)
@@ -195,7 +206,9 @@ def road_graph(t: dict) -> bytes:
     off = np.concatenate([[0], np.cumsum(np.bincount(f, minlength=len(nodes)))]).astype(np.uint32)
     ids = np.array([l["link_id"] for l in links], np.int64)
     pos = {int(i): k for k, i in enumerate(ids)}
-    bans = [(pos[b["from_link"]], pos[b["to_link"]]) for b in t["bans"]
+    csr = np.empty(len(order), np.int64)
+    csr[order] = np.arange(len(order))                       # position of each link in the CSR edge arrays
+    bans = [(csr[pos[b["from_link"]]], csr[pos[b["to_link"]]]) for b in t["bans"]
             if b["from_link"] in pos and b["to_link"] in pos and not b["via_links"]]
     return bake.pack({"g_node_id": nodes.astype(np.int64), "g_off": off, "g_to": g[order].astype(np.uint32),
                       "g_link": ids[order],
@@ -253,7 +266,7 @@ def main(argv: list[str] | None = None) -> None:
         d.mkdir(parents=True, exist_ok=True)
         for old in d.glob("*.chk"):
             old.unlink()
-        groups = select(tier, float(size), f)
+        groups = select(tier, float(size), f, ground_bounds(t["ground"]))
         total = 0
         for (cx, cy), sel in groups.items():
             data = bake.pack(chunk_sections(tier, cx, cy, float(size), f, sel, t["ground"]))

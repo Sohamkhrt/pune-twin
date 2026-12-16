@@ -99,3 +99,12 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - TODO before merge: /simplify, /code-review, /security-review.
 
 - 2026-12-16 s05 after review: welds stay on one layer and refuse to cross road kerbs (pilot 814 stranded, 11,683 dead ends). /simplify applied (shared union-find, Graph.node_layers, attrs.parse_layer/parse_width). Skipped, candidates for later: vectorise _Targets.nearest/_insert/build_mapped snapping and generate_sidewalks (efficiency review), shared report/preview helpers across s03-s05, Enum for edge kind/src, PedParams config, noding module, move coverage into peds.py.
+
+## 2026-12-17 pipeline finished on the pilot (local main, nothing pushed)
+
+- Built s06_buildings, s07_terrain, s09_layers, s10_bake, s11_validate (specs in script docstrings; defaults in config/{building_defaults,terrain,layer_defaults,validate}.toml, all unverified estimates). 08_transit NOT built: needs a PMPML GTFS feed in data/raw/gtfs. PMTiles NOT written: needs an MVT encoder (tippecanoe or a Python one).
+- Run order per area: s00 s01 s03(step 5) s04(step 3) s05 s06 s07 s09 s11 s10. s10 refuses to bake when s11 failed (--force overrides); a missing report only warns.
+- s11 found a real s05 bug: node keys one rounding step apart stayed separate nodes, so the walkway graph had 21k islands. Fixed (node_at merges neighbours, edge crossings are noded, connect attaches each component to the nearest foreign edge). Pilot walkway graph now 98.3% in one component, road graph 98.5%.
+- A connector that crosses a road kerb is a kind=crossing edge (src=connector); check the previews before trusting these.
+- Chunk format: pune_twin/bake.py (header, section table, 8-byte aligned arrays). Ids are i64; ground NaN means no DEM data; every chunk over the DEM gets a ground grid. Turn bans index CSR edge positions.
+- Review leftovers: s11 gate does not detect stale reports; hand-placed known points still to be surveyed (config/validate.toml); simplify not run on s06-s11; earlier-skipped vectorisation items remain.

@@ -110,3 +110,22 @@ def test_pilot_chunks_are_self_consistent():
     assert g["g_off"][-1] == len(g["g_to"]) and g["g_to"].max() < len(g["g_node_id"])
     pg = bake.unpack((base / "ped_graph.bin").read_bytes())
     assert pg["pg_off"][-1] == len(pg["pg_to"]) and len(pg["pg_to"]) % 2 == 0
+
+
+def test_graph_bans_index_csr_positions_and_internal_links_kept():
+    from scripts import s10_bake
+    mk = lambda i, a, b: {"link_id": i, "from_node": a, "to_node": b, "length_ground_m": 10.0, "speed_kmh": 30, "lanes": 1}
+    links = [mk(100, 2, 3), mk(101, 1, 2), mk(102, 2, 1)]             # file order differs from CSR order (by from node)
+    t = {"all_links": links, "bans": [{"from_link": 101, "to_link": 100, "via_links": []}]}
+    g = bake.unpack(s10_bake.road_graph(t))
+    csr_link = g["g_link"].tolist()
+    assert csr_link == [101, 100, 102] and csr_link[g["tb_from"][0]] == 101 and csr_link[g["tb_to"][0]] == 100
+
+
+def test_motorway_ranks_with_trunk_and_ground_only_chunks_exist():
+    from scripts import s10_bake
+    assert s10_bake.rank("motorway_link") == 0
+    f = {"rd": {"rank": np.zeros(0, int), "x": np.zeros(0), "y": np.zeros(0)},
+         "bd": {"area": np.zeros(0), "x": np.zeros(0), "y": np.zeros(0)},
+         "pd": {"x": np.zeros(0), "y": np.zeros(0)}, "ct": {"x": np.zeros(0), "y": np.zeros(0)}}
+    assert set(s10_bake.select(2, 2000.0, f, (0.0, 0.0, 3000.0, 1000.0))) == {(0, 0), (1, 0)}
