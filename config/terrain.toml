@@ -1,0 +1,8 @@
+# Starting estimates, unverified.
+res_m = 10.0              # ground grid spacing
+margin_m = 500.0          # grid extends this far beyond the area box
+fill_search_m = 200.0     # farthest a masked cell looks for bare ground
+clearance_m = 5.5         # bridge deck above, or tunnel roof below, ground per layer step
+
+# Per structure: OSM way id -> clearance in metres (replaces clearance_m for that way).
+[override]
