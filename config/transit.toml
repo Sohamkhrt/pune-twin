@@ -1,0 +1,13 @@
+# Starting estimates, unverified.
+max_stop_snap_m = 60.0      # a stop farther than this from every link is reported, not snapped
+shape_spacing_m = 25.0      # shape points are thinned to this spacing before matching
+candidate_radius_m = 40.0   # links this close to a shape point are match candidates
+candidates_per_point = 6
+sigma_m = 15.0              # GPS-like noise of the shape points (emission width)
+beta_m = 40.0               # tolerated detour per step (transition width)
+max_route_gap_m = 600.0     # farthest the matcher searches along the network between two points
+min_matched_share = 0.5     # route patterns matched less than this are reported as poor
+
+bbox_lat = [18.0, 19.5]     # feed sanity limits
+bbox_lon = [73.0, 74.5]
+max_zip_bytes = 400000000   # refuse a feed that unpacks larger than this
