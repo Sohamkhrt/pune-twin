@@ -30,6 +30,7 @@ from shapely import wkb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import bake, config  # noqa: E402
+from pune_twin import tiles  # noqa: E402
 from pune_twin import validate as v  # noqa: E402
 from pune_twin import terrain as tr  # noqa: E402
 from pune_twin.buildings import USE_CLASSES  # noqa: E402
@@ -278,6 +279,33 @@ def transit_bin(base: Path, origin: tuple[float, float]) -> tuple[bytes, dict] |
     return bake.pack(sec), meta
 
 
+OVERVIEW_ZOOMS = (8, 14)
+ROAD_ZOOM = {"motorway": 8, "trunk": 8, "primary": 9, "secondary": 11, "tertiary": 12}     # others: 13
+SKIP_AT_OVERVIEW = {"footway", "path", "steps", "pedestrian", "cycleway", "track"}
+
+
+def overview(base: Path, t: dict, epsg: int, path: Path) -> int:
+    """overview.pmtiles for the 2D map: roads by class, metro lines and stations, bus stops. Zoom 8 to 14."""
+    from pyproj import Transformer
+    links = [l for l in t["all_links"] if not l["internal"] and l["highway"] not in SKIP_AT_OVERVIEW]
+    layers = {"roads": {"geoms": tiles.to_mercator(np.array([wkb.loads(l["geometry"]) for l in links], dtype=object), epsg),
+                        "props": [{"class": l["highway"]} for l in links],
+                        "min_zoom": [ROAD_ZOOM.get(l["highway"].removesuffix("_link"), 13) for l in links]}}
+    d = base / "transit"
+    for name, stem, zoom, keys in (("metro_lines", "metro_lines", 8, ("line", "status")), ("metro_stations", "metro_stations", 11, ("name", "status")),
+                                   ("bus_stops", "stops", 14, ("name",))):
+        if (d / f"{stem}.parquet").exists():
+            rows = pq.read_table(d / f"{stem}.parquet").to_pylist()
+            if rows:
+                layers[name] = {"geoms": tiles.to_mercator(np.array([wkb.loads(r["geometry"]) for r in rows], dtype=object), epsg),
+                                "props": [{k: r[k] for k in keys} for r in rows], "min_zoom": [zoom] * len(rows)}
+    g = shapely.bounds(layers["roads"]["geoms"])
+    to_ll = Transformer.from_crs(3857, 4326, always_xy=True)
+    w, s = to_ll.transform(g[:, 0].min(), g[:, 1].min())
+    e, n = to_ll.transform(g[:, 2].max(), g[:, 3].max())
+    return tiles.write_pmtiles(path, layers, (w, s, e, n), *OVERVIEW_ZOOMS)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--area", choices=AREAS, default="pilot")
@@ -328,6 +356,9 @@ def main(argv: list[str] | None = None) -> None:
         manifest["transit"] = tb[1]
     else:
         print("No transit data (run s08_transit); transit.bin not written")
+    n_tiles = overview(base, t, cfg.epsg, out / "overview.pmtiles")
+    manifest["overview"] = {"file": "overview.pmtiles", "zooms": list(OVERVIEW_ZOOMS), "tiles": n_tiles}
+    print(f"Overview: {n_tiles:,} tiles, {(out / 'overview.pmtiles').stat().st_size / 1e6:,.1f} MB")
     (out / "road_graph.bin").write_bytes(road_graph(t))
     (out / "ped_graph.bin").write_bytes(ped_graph(t, f["ped_kinds"]))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
