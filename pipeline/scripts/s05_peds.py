@@ -190,11 +190,10 @@ def main(argv: list[str] | None = None) -> None:
               f"{len(info['dead_ends']):,} dead ends")
 
     write_graph(out, g, info, cfg.epsg)
-    for name in ["report.parquet", "report.csv"] * (not args.report):
-        (out / name).unlink(missing_ok=True)   # stale output of an earlier, deeper run
-    cells = None
-    if args.report:
-        cells = coverage(g, info)
+    cells = coverage(g, info) if args.report else None
+    if not cells:
+        for name in ("report.parquet", "report.csv"):
+            (out / name).unlink(missing_ok=True)   # stale output of an earlier run
     if cells:
         geoparquet.write(out / "report.parquet", {k: [c[k] for c in cells] for k in cells[0] if k != "geom"},
                          [wkb.dumps(c["geom"]) for c in cells], cfg.epsg, ["Polygon"])

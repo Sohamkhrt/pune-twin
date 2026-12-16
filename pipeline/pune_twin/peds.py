@@ -79,7 +79,7 @@ def classify_way(tags: dict) -> tuple[str, bool] | None:
         return "bridge", True
     if tags.get("tunnel") not in (None, "no"):
         return "subway", True
-    if tags.get("footway") == "crossing" or ("crossing" in tags and hw in ("footway", "path")):
+    if tags.get("footway") == "crossing" or (tags.get("crossing") not in (None, "no") and hw in ("footway", "path")):
         return "crossing", True
     if tags.get("footway") == "sidewalk":
         return "sidewalk", True
@@ -150,7 +150,7 @@ def build_mapped(ways: list[dict], scale: float = 1.0, walk_width_m: float = 1.2
                 d = geoms[a].distance(p)
                 if d <= NODE_TOL_M and (best is None or d < best[0]):
                     best = (d, a)
-            if best is None or best[0] == 0.0:
+            if best is None:
                 continue
             a = best[1]
             q = geoms[a].interpolate(geoms[a].project(p))
@@ -441,15 +441,18 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
     main = max(length, key=length.get)
     t = _Targets(g, edges=[e for e in g.edges if comp[e.from_node] == main])
     ops, stranded = [], []
+    members: dict[int, list[int]] = defaultdict(list)
+    for n, k in comp.items():
+        members[k].append(n)
     for c in sorted(set(comp.values()) - {main}):
         best = None
-        for n in (n for n, k in comp.items() if k == c):
+        for n in members[c]:
             hit = t.nearest(g.nodes[n], join_m)
             if hit is not None and (best is None or hit[0] < best[0]):
                 best = (hit[0], g.nodes[n], hit[1], hit[2])
         if best is None:
-            xs = next(g.nodes[n] for n, k in comp.items() if k == c)
-            stranded.append({"component": c, "edges": count[c], "x": xs[0], "y": xs[1]})
+            xs = g.nodes[members[c][0]]
+            stranded.append({"node": members[c][0], "edges": count[c], "x": xs[0], "y": xs[1]})
         else:
             ops.append((best[1], t.attach(best[2], best[3])))
     t.apply()
@@ -458,4 +461,6 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
     deg = _degree(g)
     ends = {n for n in g.nodes if deg[n] == 1}
     comp = _components(g)
+    for s in stranded:
+        s["component"] = comp[s.pop("node")]
     return {"components": comp, "dead_ends": ends, "joined": joined, "stranded": stranded}
