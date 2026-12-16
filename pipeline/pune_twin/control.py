@@ -152,7 +152,8 @@ def _signal_junction(node_id: int, l: CLink, offset_m: float, junction_of: dict[
     j = junction_of.get(node_id)
     if j in junction_ids:
         return j
-    if l.to_junction in junction_ids and l.length_ground_m - offset_m <= SIGNAL_REACH_M:
+    if (l.to_junction in junction_ids and l.length_ground_m - offset_m <= SIGNAL_REACH_M
+            and offset_m >= l.length_ground_m / 2):   # nearer the far end; else it belongs to the near one
         return l.to_junction
     return None
 

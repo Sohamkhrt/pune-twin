@@ -226,6 +226,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--report", action="store_true", help="coverage.csv/.parquet; page shows the report")
     ap.add_argument("--no-open", action="store_true", help="write the preview but do not serve it")
     args = ap.parse_args(argv)
+    if args.report and args.step < 3:
+        ap.error("--report needs --step 3")
     cfg = load()
     bbox = cfg.areas[args.area]
     base = config.area_dir(args.area)
@@ -251,11 +253,15 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Step 3: {len(ks):,} signal controllers, {sum(len(k.phases) for k in ks):,} phases")
 
     write_controls(out, cs, cfg.epsg)
+    for name in ["signals.parquet", "signal_phases.parquet"] * (not ks) + \
+            ["coverage.parquet", "coverage.csv"] * (not args.report):
+        (out / name).unlink(missing_ok=True)   # stale output of an earlier, deeper run
     if ks:
         write_signals(out, ks, cfg.epsg)
     cells = None
-    if args.report and ks:
+    if args.report:
         cells = coverage(cs, ks)
+    if cells:
         geoparquet.write(out / "coverage.parquet",
                          {k: [c[k] for c in cells] for k in cells[0] if k != "geom"},
                          [wkb.dumps(c["geom"]) for c in cells], cfg.epsg, ["Polygon"])

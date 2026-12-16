@@ -46,7 +46,7 @@ pytest -q
 ```
 cd pipeline
 python -m scripts.s00_fetch          # OSM western-zone extract (~1-2 GB) + Copernicus DEM
-python -m scripts.s01_stage          # clip to region, reproject, write data/stage/*.parquet
+python -m scripts.s01_stage          # clip to region, reproject, write data/<area>/stage/*.parquet
 ```
 
 Put the PMPML GTFS zip at `data/raw/gtfs/pmpml.zip`; the fetch stage records it in the manifest.

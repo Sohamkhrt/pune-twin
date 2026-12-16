@@ -2,7 +2,7 @@
 
     python -m scripts.s01_stage [--pbf data/raw/osm/region-source.osm.pbf]
 
-Output (data/stage/):
+Output (data/<area>/stage/):
     roads.parquet      every highway=* way used by vehicles (LineString)
     peds.parquet       footways, paths, steps, crossings, sidewalks (LineString)
     buildings.parquet  every building, incl. multipolygons (Polygon/MultiPolygon)
