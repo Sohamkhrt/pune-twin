@@ -20,11 +20,12 @@ export function children(n: Node): Node[] {
   return [0, 1, 2, 3].map((i) => ({ tier: n.tier - 1, cx: n.cx * 2 + (i & 1), cy: n.cy * 2 + (i >> 1) }));
 }
 
-export function boxDistance(n: Node, x: number, y: number): number {
+/** Distance from the camera to a chunk's box; `h` is the camera height above the ground (the box is at ground level). */
+export function boxDistance(n: Node, x: number, y: number, h = 0): number {
   const s = SIZES[n.tier]!;
   const dx = Math.max(n.cx * s - x, 0, x - (n.cx + 1) * s);
   const dy = Math.max(n.cy * s - y, 0, y - (n.cy + 1) * s);
-  return Math.hypot(dx, dy);
+  return Math.hypot(dx, dy, h);
 }
 
 export interface Plan {
@@ -33,7 +34,7 @@ export interface Plan {
 }
 
 /**
- * Pick the chunks to draw for a camera at (x, y) in UTM metres.
+ * Pick the chunks to draw for a camera at (x, y) in UTM metres, `h` metres above the ground.
  * `exists` says which chunks were baked; `ready` which are loaded; `split` holds nodes already split
  * (for hysteresis; updated in place).
  */
@@ -41,6 +42,7 @@ export function plan(
   roots: Node[],
   x: number,
   y: number,
+  h: number,
   exists: (n: Node) => boolean,
   ready: (n: Node) => boolean,
   split: Set<string>,
@@ -49,7 +51,7 @@ export function plan(
   const want = new Map<string, { n: Node; d: number }>();
   const visit = (n: Node): void => {
     if (!exists(n)) return;
-    const d = boxDistance(n, x, y);
+    const d = boxDistance(n, x, y, h);
     const k = key(n);
     const limit = SPLIT_M[n.tier]! * (split.has(k) ? HYSTERESIS : 1);
     const kids = children(n).filter(exists);
@@ -62,7 +64,7 @@ export function plan(
     }
     // Children are shown only when all of them are loaded; until then keep the parent so there is no hole.
     const all = kids.every(ready);
-    kids.forEach((c) => want.set(key(c), { n: c, d: boxDistance(c, x, y) }));
+    kids.forEach((c) => want.set(key(c), { n: c, d: boxDistance(c, x, y, h) }));
     if (all) {
       split.add(k);
       kids.forEach(visit);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pack, unpack } from "./chunk";
-import { buildChunk, cleanGround, densify, GRID_N, groundMesh, ribbons, sampleGrid } from "./mesh";
+import { buildChunk, cleanGround, densify, GRID_N, groundMesh, NO_FEATURE, ribbons, sampleGrid } from "./mesh";
 
 const flat = (h: number) => new Float32Array(GRID_N * GRID_N).fill(h);
 
@@ -57,6 +57,48 @@ describe("ground sampling and densify", () => {
     const m = ribbons(new Float32Array([0, 0, 20, 0]), new Uint32Array([0]), new Uint32Array([2]), () => 2, () => [1, 1, 1], () => [1, 1, 1],
       (_i, x, y) => sampleGrid(g, 500, x, y), 10)!;
     expect(Math.max(...Array.from({ length: m.pos.length / 3 }, (_, i) => m.pos[3 * i + 1]!))).toBe(5);
+  });
+});
+
+describe("features and lamps", () => {
+  const road = {
+    origin: { dtype: "f32", data: [369000, 2046000] },
+    size: { dtype: "f32", data: [500] },
+    ground: { dtype: "f32", data: Array.from(flat(600)) },
+    rd_id: { dtype: "f32", data: [1, 2] }, // real files use i64; the reader only needs the length here
+    rd_xy: { dtype: "f32", data: [0, 0, 100, 0, 0, 50, 100, 50] },
+    rd_start: { dtype: "u32", data: [0, 2] },
+    rd_count: { dtype: "u32", data: [2, 2] },
+    rd_lanes: { dtype: "u8", data: [2, 2] },
+    rd_width: { dtype: "f32", data: [0, 0] },
+    rd_flags: { dtype: "u8", data: [0, 4] },
+    rd_zs: { dtype: "f32", data: [NaN, NaN] },
+    rd_ze: { dtype: "f32", data: [NaN, NaN] },
+    rd_speed: { dtype: "f32", data: [40, 30] },
+    rd_lit: { dtype: "u8", data: [100, 100] },
+  };
+
+  it("tags every road vertex with its feature and the ground with none", () => {
+    const c = buildChunk(unpack(pack(road as never)), 0, []);
+    expect(new Set(c.roads!.feat)).toEqual(new Set([0, 1]));
+    expect(new Set(c.ground.feat)).toEqual(new Set([NO_FEATURE]));
+  });
+
+  it("places lamps every 25 m on a fully lit road, alternating sides, skipping minor roads and coarse tiers", () => {
+    const c = buildChunk(unpack(pack(road as never)), 0, []);
+    expect(c.lamps!.length / 3).toBe(4); // 12.5, 37.5, 62.5, 87.5 m along the 100 m road; the minor road gets none
+    const xs = Array.from({ length: 4 }, (_, i) => c.lamps![3 * i]!);
+    expect(xs.map((x) => +x.toFixed(1))).toEqual([12.5, 37.5, 62.5, 87.5]);
+    const zs = Array.from({ length: 4 }, (_, i) => c.lamps![3 * i + 2]!);
+    expect(Math.sign(zs[0]!)).not.toBe(Math.sign(zs[1]!)); // sides alternate
+    expect(buildChunk(unpack(pack(road as never)), 1, []).lamps).toBeNull();
+  });
+
+  it("keeps copies of the attributes for the inspect panel", () => {
+    const c = buildChunk(unpack(pack(road as never)), 0, []);
+    expect(Array.from(c.attrs.roads!.lanes)).toEqual([2, 2]);
+    expect(c.attrs.roads!.src[0]).toBe(2); // no source baked: treated as guessed
+    expect(c.attrs.roads!.lit[1]).toBe(100);
   });
 });
 

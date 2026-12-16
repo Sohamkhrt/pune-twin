@@ -10,13 +10,26 @@ export const GRID_N = 51;
 export const LIFT = [0.25, 0.7, 1.6, 3.2];
 const PED_EXTRA = 0.08;
 
+export const NO_FEATURE = 0xffffffff;
+
 export interface MeshData {
+  feat: Uint32Array; // per vertex: index of the road, building or walkway it belongs to, or NO_FEATURE
   prov: Float32Array; // colours for the provenance view: green measured, amber derived, red guessed
   pos: Float32Array;
   nor: Float32Array;
   col: Float32Array;
   idx: Uint32Array;
 }
+
+/** Per-feature values kept for the inspect panel (small copies, not views of the chunk file). */
+export interface Attrs {
+  roads?: { id: Float64Array; lanes: Uint8Array; speed: Float32Array; width: Float32Array; src: Uint8Array; flags: Uint8Array; lit: Uint8Array };
+  buildings?: { id: Float64Array; h: Float32Array; use: Uint8Array; src: Uint8Array };
+  peds?: { kind: Uint8Array; src: Uint8Array; width: Float32Array };
+}
+
+export const LAMPS_PER_100M_FULL = 4; // estimate: a fully lit road gets a light every 25 m
+export const LAMP_MIN_LIT = 20;
 
 export interface ChunkMeshes {
   tier: number;
@@ -27,6 +40,8 @@ export interface ChunkMeshes {
   peds: MeshData | null;
   buildings: MeshData | null;
   controls: { pos: Float32Array; kind: Uint8Array } | null;
+  lamps: Float32Array | null; // x, y, z per street light (inferred from lighting level, finest tier only)
+  attrs: Attrs;
   groundGrid: Float32Array; // GRID_N x GRID_N metres, row = south to north, for height queries
   bytes: number;
 }
@@ -81,10 +96,13 @@ class Builder {
   nor: number[] = [];
   col: number[] = [];
   prov: number[] = [];
+  feat: number[] = [];
+  cur = NO_FEATURE; // feature the next vertices belong to
   idx: number[] = [];
   vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, c: readonly [number, number, number], p: readonly [number, number, number] = NEUTRAL): number {
     this.pos.push(x, y, z);
     this.prov.push(p[0], p[1], p[2]);
+    this.feat.push(this.cur);
     this.nor.push(nx, ny, nz);
     this.col.push(c[0], c[1], c[2]);
     return this.pos.length / 3 - 1;
@@ -96,6 +114,7 @@ class Builder {
       nor: new Float32Array(this.nor),
       col: new Float32Array(this.col),
       prov: new Float32Array(this.prov),
+      feat: Uint32Array.from(this.feat),
       idx: new Uint32Array(this.idx),
     };
   }
@@ -175,6 +194,7 @@ export function ribbons(
     const w = width(i) / 2;
     const c = color(i);
     const pv = prov(i);
+    b.cur = i;
     const lens = [0];
     for (let k = 1; k < n; k++) {
       lens.push(lens[k - 1]! + Math.hypot(pts[2 * (s + k)]! - pts[2 * (s + k - 1)]!, pts[2 * (s + k) + 1]! - pts[2 * (s + k - 1) + 1]!));
@@ -240,6 +260,7 @@ export function buildings(
     const top = base + Math.max(hs[i]!, 3);
     const c = USE_COLORS[Math.min(use[i]!, USE_COLORS.length - 1)]!;
     const pv = PROV[Math.min(src ? src[i]! : 2, 2)]!;
+    b.cur = i;
     for (let k = 0; k < ring.length; k++) {
       const p = ring[k]!;
       const q = ring[(k + 1) % ring.length]!;
@@ -264,6 +285,77 @@ export function buildings(
     for (const t of tris) b.idx.push(rv[t[0]!]!, rv[t[2]!]!, rv[t[1]!]!);
   }
   return b.done();
+}
+
+const toF64 = (a: ArrayLike<number | bigint>) => Float64Array.from(a as ArrayLike<number>, (v) => Number(v));
+
+function attrs(s: Sections): Attrs {
+  const out: Attrs = {};
+  const rid = s["rd_id"];
+  if (rid) {
+    out.roads = {
+      id: toF64(rid as BigInt64Array),
+      lanes: u8(s, "rd_lanes")!.slice(),
+      speed: f32(s, "rd_speed")!.slice(),
+      width: f32(s, "rd_width")!.slice(),
+      src: (u8(s, "rd_src") ?? new Uint8Array(rid.length).fill(2)).slice(),
+      flags: u8(s, "rd_flags")!.slice(),
+      lit: (u8(s, "rd_lit") ?? new Uint8Array(rid.length)).slice(),
+    };
+  }
+  const bid = s["bd_id"];
+  if (bid) {
+    out.buildings = {
+      id: toF64(bid as BigInt64Array),
+      h: f32(s, "bd_h")!.slice(),
+      use: u8(s, "bd_use")!.slice(),
+      src: (u8(s, "bd_src") ?? new Uint8Array(bid.length).fill(2)).slice(),
+    };
+  }
+  const pk = u8(s, "pd_kind");
+  if (pk) out.peds = { kind: pk.slice(), src: (u8(s, "pd_src") ?? new Uint8Array(pk.length).fill(2)).slice(), width: f32(s, "pd_width")!.slice() };
+  return out;
+}
+
+/** Street lights along lit roads, alternating sides, spaced by the inferred lighting level. Positions only. */
+function lamps(s: Sections, gAt: (x: number, y: number) => number): Float32Array | null {
+  const xy = f32(s, "rd_xy");
+  const lit = u8(s, "rd_lit");
+  if (!xy || !lit) return null;
+  const start = u32(s, "rd_start")!;
+  const count = u32(s, "rd_count")!;
+  const flags = u8(s, "rd_flags")!;
+  const lanes = u8(s, "rd_lanes")!;
+  const width = f32(s, "rd_width")!;
+  const out: number[] = [];
+  for (let i = 0; i < start.length; i++) {
+    if (lit[i]! < LAMP_MIN_LIT || flags[i]! & (2 | 4) || count[i]! < 2) continue; // not tunnels or minor roads
+    const spacing = 100 / ((lit[i]! / 100) * LAMPS_PER_100M_FULL);
+    const half = (width[i]! > 0 ? width[i]! : lanes[i]! > 0 ? lanes[i]! * 3.3 : 6) / 2 + 1.2;
+    let next = spacing / 2;
+    let run = 0;
+    let side = 1;
+    for (let k = 1; k < count[i]!; k++) {
+      const x0 = xy[2 * (start[i]! + k - 1)]!;
+      const y0 = xy[2 * (start[i]! + k - 1) + 1]!;
+      const x1 = xy[2 * (start[i]! + k)]!;
+      const y1 = xy[2 * (start[i]! + k) + 1]!;
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (len === 0) continue;
+      const dx = (x1 - x0) / len;
+      const dy = (y1 - y0) / len;
+      while (next <= run + len) {
+        const t = next - run;
+        const px = x0 + dx * t - dy * half * side;
+        const py = y0 + dy * t + dx * half * side;
+        out.push(px, gAt(px, py), -py);
+        side = -side;
+        next += spacing;
+      }
+      run += len;
+    }
+  }
+  return out.length ? Float32Array.from(out) : null;
 }
 
 export function buildChunk(s: Sections, tier: number, pedKinds: string[]): ChunkMeshes {
@@ -339,6 +431,8 @@ export function buildChunk(s: Sections, tier: number, pedKinds: string[]): Chunk
     peds,
     buildings: buildings(s, size, grid),
     controls,
+    lamps: tier === 0 ? lamps(s, gAt) : null,
+    attrs: attrs(s),
     groundGrid: grid,
     bytes: 0,
   };

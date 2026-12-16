@@ -13,9 +13,10 @@ export type Response = { id: number; meshes: ChunkMeshes } | { id: number; error
 function buffers(c: ChunkMeshes): Transferable[] {
   const out: Transferable[] = [c.groundGrid.buffer];
   for (const m of [c.ground, c.roads, c.peds, c.buildings] as (MeshData | null)[]) {
-    if (m) out.push(m.pos.buffer, m.nor.buffer, m.col.buffer, m.idx.buffer);
+    if (m) out.push(m.pos.buffer, m.nor.buffer, m.col.buffer, m.prov.buffer, m.feat.buffer, m.idx.buffer);
   }
   if (c.controls) out.push(c.controls.pos.buffer, c.controls.kind.buffer);
+  if (c.lamps) out.push(c.lamps.buffer);
   return out as Transferable[];
 }
 

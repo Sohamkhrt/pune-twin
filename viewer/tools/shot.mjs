@@ -30,6 +30,12 @@ while (Date.now() - t0 < Number(wait) * 1000) {
   const hud = await evalJs("document.getElementById('hud')?.textContent ?? ''");
   if (/loading 0/.test(hud) && !/R0 0 R1 0 R2 0 R3 0/.test(hud)) { await sleep(4000); break; }
 }
+if (process.env.CLICK) {
+  const [x, y] = process.env.CLICK.split(",").map(Number);
+  for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, pointerType: "mouse" });
+  await sleep(1500);
+  console.log(await evalJs("document.getElementById('inspect')?.textContent ?? ''"));
+}
 console.log(await evalJs("(() => { const c = document.createElement('canvas').getContext('webgl2'); const e = c?.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'no webgl2'; })()"));
 console.log(await evalJs("document.getElementById('hud')?.textContent ?? ''"));
 writeFileSync(out, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));

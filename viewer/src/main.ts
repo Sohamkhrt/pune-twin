@@ -1,5 +1,7 @@
-import { AmbientLight, Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, Vector2, WebGLRenderer } from "three";
+import { AmbientLight, Color, DirectionalLight, Fog, HemisphereLight, Mesh, PerspectiveCamera, Raycaster, Scene, Vector2, WebGLRenderer } from "three";
 import { Controls } from "./controls";
+import { describe } from "./inspect";
+import { NO_FEATURE } from "./mesh";
 import { plan, SIZES, type Node } from "./lod";
 import { Ruler } from "./ruler";
 import { Store, type Manifest } from "./store";
@@ -69,10 +71,43 @@ async function start(): Promise<void> {
   window.addEventListener("keydown", (e) => {
     if (e.code === "KeyR") ruler.toggle();
     if (e.code === "KeyP") store.setProvenance(!store.provenance);
-    if (e.code === "Escape") ruler.clear();
+    if (e.code === "Escape") {
+      ruler.clear();
+      panel.style.display = "none";
+    }
   });
+  const panel = document.getElementById("inspect")!;
+  const ray = new Raycaster();
+  const names = {
+    useClasses: manifest.use_classes,
+    pedKinds: manifest.ped_kinds,
+    roadLanes: manifest.provenance?.road_lanes ?? [],
+    buildingHeight: manifest.provenance?.building_height ?? [],
+    walkway: manifest.provenance?.walkway ?? [],
+  };
+  const inspect = (ndc: Vector2) => {
+    ray.setFromCamera(ndc, camera);
+    const groups = [...visible.keys()].map((k) => store.entries.get(k)).filter((e) => !!e);
+    const meshes = groups.flatMap((e) => e!.group.children.filter((c): c is Mesh => c instanceof Mesh && !!c.userData.kind && c.userData.kind !== "lamps"));
+    // Roads, walkways and buildings are tested before the ground so a click on a road gives the road.
+    const hits = ray.intersectObjects(meshes, false);
+    const hit = hits.find((h) => h.object.userData.kind !== "ground" && h.face && (h.object as Mesh).geometry.userData.feat[h.face.a] !== NO_FEATURE) ?? hits[0];
+    if (!hit || !hit.face) return void (panel.style.display = "none");
+    const kind = hit.object.userData.kind as string;
+    const entry = store.entries.get(hit.object.parent!.userData.key as string)!;
+    const feature = (hit.object as Mesh).geometry.userData.feat[hit.face.a] as number;
+    const lines = kind === "ground" ? [] : describe(entry.meshes.attrs, { kind: kind as "roads" | "peds" | "buildings", feature }, names);
+    const e = hit.point.x + E0;
+    const n = -hit.point.z + N0;
+    lines.push(`E ${e.toFixed(1)} N ${n.toFixed(1)} elevation ${hit.point.y.toFixed(1)} m (chunk R${entry.node.tier})`);
+    panel.textContent = lines.join("\n");
+    panel.style.display = "block";
+  };
   renderer.domElement.addEventListener("pointerup", (e) => {
-    if (!controls.moved) ruler.click(new Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1));
+    if (controls.moved) return;
+    const ndc = new Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    if (ruler.active) ruler.click(ndc);
+    else inspect(ndc);
   });
 
   let last = performance.now();
@@ -94,7 +129,8 @@ async function start(): Promise<void> {
     }
     const e = camera.position.x + E0;
     const n = -camera.position.z + N0;
-    const p = plan(roots, e, n, store.exists, store.ready, split);
+    const h = Math.max(camera.position.y - (store.groundAt(e, n) ?? camera.position.y), 0);
+    const p = plan(roots, e, n, h, store.exists, store.ready, split);
     p.want.slice(0, 24).forEach((w) => store.request(w));
     store.touch(p.draw);
     const keys = new Set(p.draw.map((d) => `${d.tier}/${d.cx}_${d.cy}`));
@@ -127,6 +163,7 @@ async function start(): Promise<void> {
         `${fps.toFixed(0)} fps | ${controls.mode} | E ${e.toFixed(0)} N ${n.toFixed(0)} | alt ${(camera.position.y - (g ?? 0)).toFixed(0)} m\n` +
         `chunks R0 ${per[0]} R1 ${per[1]} R2 ${per[2]} R3 ${per[3]} | ${(store.loadedBytes / 1e6).toFixed(0)} MB | loading ${store.queued}\n` +
         `WASD move, drag look, wheel speed, Shift fast, Q/E down/up, G street/fly, R ruler (click two points), Esc clear\n` +
+        `click: inspect a road, building or walkway (when the ruler is off) | ${renderer.info.render.calls} draw calls, ${(renderer.info.render.triangles / 1e6).toFixed(2)}M triangles\n` +
         `P provenance: green measured, amber derived, red guessed or default${store.provenance ? " (ON)" : ""}`;
     }
     void dirty;

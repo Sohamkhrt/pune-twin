@@ -89,6 +89,9 @@ def read_all(base: Path) -> dict:
     t["controls"] = pq.read_table(base / "control" / "controls.parquet", columns=["kind", "geometry"]).to_pylist()
     t["bans"] = pq.read_table(base / "roads" / "turn_bans.parquet", columns=["from_link", "to_link", "via_links"]).to_pylist()
     t["ground"] = tr.read_tif(base / "terrain" / "ground.tif")
+    lay = base / "layers" / "link_layers.parquet"          # inferred lighting per link (s09); optional
+    t["lighting"] = ({r["link_id"]: r["lighting"] for r in pq.read_table(lay, columns=["link_id", "lighting"]).to_pylist()}
+                     if lay.exists() else {})
     return t
 
 
@@ -108,6 +111,7 @@ def feature_arrays(t: dict) -> dict:
           "lanes": np.array([min(l["lanes"] or 0, 255) for l in links], np.uint8),
           "speed": np.array([l["speed_kmh"] or 0 for l in links], np.float32),
           "width": np.array([l["width_m"] or 0 for l in links], np.float32),
+          "lit": np.array([round(100 * (t["lighting"].get(l["link_id"]) or 0)) for l in links], np.uint8),   # inferred, percent
           "src": np.array([LANE_SRC.index(l["src_lanes"]) if l["src_lanes"] in LANE_SRC else 2 for l in links], np.uint8),
           "flags": np.array([l["bridge"] * 1 + l["tunnel"] * 2 + l["is_minor"] * 4 for l in links], np.uint8),
           "zs": np.array([t["structures"].get(l["link_id"], {}).get("z_start", np.nan) for l in links], np.float32),
@@ -146,7 +150,7 @@ def chunk_sections(tier: int, cx: int, cy: int, size: float, f: dict, sel: dict,
         rd = f["rd"]
         p = bake.polylines([rd["parts"][k] for k in i], o)
         s.update({"rd_id": rd["id"][i], "rd_from": rd["from"][i], "rd_to": rd["to"][i], "rd_lanes": rd["lanes"][i],
-                  "rd_speed": rd["speed"][i], "rd_src": rd["src"][i], "rd_width": rd["width"][i], "rd_flags": rd["flags"][i],
+                  "rd_speed": rd["speed"][i], "rd_src": rd["src"][i], "rd_lit": rd["lit"][i], "rd_width": rd["width"][i], "rd_flags": rd["flags"][i],
                   "rd_zs": rd["zs"][i], "rd_ze": rd["ze"][i], "rd_start": p["start"], "rd_count": p["count"],
                   "rd_xy": p["xy"]})
     i = sel["bd"]

@@ -21,6 +21,7 @@ export interface Manifest {
   ped_kinds: string[];
   control_kinds: string[];
   use_classes: string[];
+  provenance?: { road_lanes: string[]; building_height: string[]; walkway: string[] };
 }
 
 interface Entry {
@@ -35,6 +36,9 @@ const material = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide 
 // (polygonOffset has no effect with the logarithmic depth buffer, so roads are lifted in the geometry instead: see LIFT.)
 const groundMaterial = material;
 const poleGeo = new BoxGeometry(1, 1, 1);
+const lampGeo = new BoxGeometry(0.18, 7, 0.18).translate(0, 3.5, 0);
+const lampMaterial = new MeshLambertMaterial({ color: 0xcfd3d8 });
+const LAMP_PROV = new Color(0xe0503c); // street lights are always placed from an inferred lighting level
 const CONTROL_STYLE: Record<string, { h: number; w: number; color: number }> = {
   signal: { h: 5, w: 0.5, color: 0xff3b30 },
   crossing: { h: 1, w: 0.5, color: 0xffffff },
@@ -50,7 +54,7 @@ function geometry(m: MeshData): BufferGeometry {
   g.setAttribute("position", new BufferAttribute(m.pos, 3));
   g.setAttribute("normal", new BufferAttribute(m.nor, 3));
   g.setAttribute("color", new BufferAttribute(m.col, 3));
-  g.userData = { col: g.getAttribute("color"), prov: new BufferAttribute(m.prov, 3) };
+  g.userData = { col: g.getAttribute("color"), prov: new BufferAttribute(m.prov, 3), feat: m.feat };
   g.setIndex(new BufferAttribute(m.idx, 1));
   g.computeBoundingSphere();
   return g;
@@ -124,13 +128,25 @@ export class Store {
 
   private build(c: ChunkMeshes): Group {
     const g = new Group();
+    g.userData.key = key({ tier: c.tier, cx: Math.round(c.origin[0] / c.size), cy: Math.round(c.origin[1] / c.size) });
     g.position.set(c.origin[0] - this.manifest.origin[0], 0, -(c.origin[1] - this.manifest.origin[1]));
-    for (const m of [c.ground, c.roads, c.peds, c.buildings]) {
+    for (const [kind, m] of [["ground", c.ground], ["roads", c.roads], ["peds", c.peds], ["buildings", c.buildings]] as const) {
       if (!m) continue;
-      const mesh = new Mesh(geometry(m), m === c.ground ? groundMaterial : material);
+      const mesh = new Mesh(geometry(m), kind === "ground" ? groundMaterial : material);
+      mesh.userData.kind = kind;
       mesh.matrixAutoUpdate = false;
       if (this.provenance) mesh.geometry.setAttribute("color", mesh.geometry.userData.prov);
       g.add(mesh);
+    }
+    if (c.lamps) {
+      const n = c.lamps.length / 3;
+      const lamps = new InstancedMesh(lampGeo, lampMaterial, n);
+      const m4 = new Matrix4();
+      for (let i = 0; i < n; i++) lamps.setMatrixAt(i, m4.makeTranslation(c.lamps[3 * i]!, c.lamps[3 * i + 1]!, c.lamps[3 * i + 2]!));
+      if (this.provenance) this.paintLamps(lamps, true);
+      lamps.userData.kind = "lamps";
+      lamps.frustumCulled = false;
+      g.add(lamps);
     }
     if (c.controls) {
       const n = c.controls.kind.length;
@@ -153,12 +169,19 @@ export class Store {
     return g;
   }
 
+  private paintLamps(l: InstancedMesh, on: boolean): void {
+    const white = new Color(0xffffff);
+    for (let i = 0; i < l.count; i++) l.setColorAt(i, on ? LAMP_PROV : white);
+    if (l.instanceColor) l.instanceColor.needsUpdate = true;
+  }
+
   /** Switch every loaded chunk between normal colours and the provenance colours. */
   setProvenance(on: boolean): void {
     this.provenance = on;
     for (const e of this.entries.values()) {
       e.group.traverse((o) => {
-        if (o instanceof Mesh && !(o instanceof InstancedMesh)) o.geometry.setAttribute("color", on ? o.geometry.userData.prov : o.geometry.userData.col);
+        if (o instanceof InstancedMesh && o.userData.kind === "lamps") this.paintLamps(o, on);
+        else if (o instanceof Mesh && !(o instanceof InstancedMesh)) o.geometry.setAttribute("color", on ? o.geometry.userData.prov : o.geometry.userData.col);
       });
     }
   }
@@ -175,7 +198,7 @@ export class Store {
     for (const [k, e] of idle) {
       if (this.loadedBytes <= this.budgetBytes * 0.9) break;
       e.group.traverse((o) => {
-        if (o instanceof Mesh || o instanceof InstancedMesh) o.geometry !== poleGeo && o.geometry.dispose();
+        if (o instanceof Mesh || o instanceof InstancedMesh) o.geometry !== poleGeo && o.geometry !== lampGeo && o.geometry.dispose();
       });
       this.entries.delete(k);
       this.loadedBytes -= e.bytes;
