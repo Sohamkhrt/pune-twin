@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "pune-twin"
 version = "0.1.0"
@@ -27,6 +31,10 @@ where = ["pipeline"]
 
 [tool.setuptools.package-data]
 pune_twin = ["*.html"]
+
+[tool.setuptools.packages.find]
+where = ["pipeline"]
+include = ["pune_twin*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -34,12 +34,17 @@ data/                   downloads and outputs (git-ignored)
 
 ## Setup (Windows, macOS or Linux)
 
+Windows PowerShell (run one line at a time; PowerShell 5 has no `&&`):
+
 ```
 python -m venv .venv
-.venv\Scripts\activate          # Windows  (source .venv/bin/activate elsewhere)
+.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest -q
+python -m pytest -q
 ```
+
+If activation says scripts are disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+On macOS or Linux, activate with `source .venv/bin/activate`.
 
 ## Run the pipeline so far
 
