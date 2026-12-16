@@ -5,6 +5,7 @@ import csv
 import heapq
 import io
 import math
+import re
 import tomllib
 import zipfile
 from collections import defaultdict
@@ -37,9 +38,14 @@ def read_gtfs(path: Path, max_bytes: int) -> dict[str, list[dict]]:
         if sum(i.file_size for i in infos.values()) > max_bytes:
             raise ValueError("feed unpacks larger than the allowed size")
         out = {}
+        budget = max_bytes
         for name, info in infos.items():
             with z.open(info) as f:
-                out[name] = list(csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig", newline="")))
+                data = f.read(budget + 1)                    # the header sizes can lie; bound the real read
+            budget -= len(data)
+            if budget < 0:
+                raise ValueError("feed unpacks larger than the allowed size")
+            out[name] = list(csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace"), newline="")))
     return out
 
 
@@ -47,9 +53,27 @@ def parse_time(s: str) -> int | None:
     """Seconds since midnight of 'H:MM:SS' (hours may exceed 23); None if blank or malformed."""
     try:
         h, m, sec = (int(x) for x in s.strip().split(":"))
-    except ValueError:
+    except (ValueError, AttributeError):
         return None
     return h * 3600 + m * 60 + sec if 0 <= m < 60 and 0 <= sec < 60 and h >= 0 else None
+
+
+def _seq(r: dict) -> int:
+    try:
+        return int(r.get("stop_sequence", ""))
+    except ValueError:
+        return 0
+
+
+def coord(r: dict) -> tuple[float, float] | None:
+    """(lat, lon) of a stop row, or None when blank or malformed (GTFS allows stops without coordinates)."""
+    try:
+        return float(r["stop_lat"]), float(r["stop_lon"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+_coord = coord
 
 
 def check_feed(t: dict[str, list[dict]], d: dict) -> list[dict]:
@@ -72,22 +96,30 @@ def check_feed(t: dict[str, list[dict]], d: dict) -> list[dict]:
     bad = [r for r in st if r["trip_id"] not in trips or r["stop_id"] not in stops]
     add("stop_times reference trips and stops", bool(bad), f"{len(st):,} stop times", f"{len(bad)} dangling rows")
     last: dict[str, int] = {}
-    back = 0
-    for r in st:
-        a = parse_time(r["arrival_time"])
+    back = bad_fmt = 0
+    for r in sorted(st, key=lambda r: (r["trip_id"], _seq(r))):
+        raw = r.get("arrival_time") or r.get("departure_time") or ""
+        if not raw.strip():
+            continue                                         # blank times are allowed at non-timepoint stops
+        a = parse_time(raw)
         if a is None:
-            back += 1
+            bad_fmt += 1
             continue
         if a < last.get(r["trip_id"], 0):
             back += 1
         last[r["trip_id"]] = a
-    add("times run forward", back > 0, "arrival times never go back within a trip",
-        f"{back} stop times blank, malformed or earlier than the previous stop")
+    add("times run forward", back + bad_fmt > 0, "stop times never go back within a trip",
+        f"{back} stop times earlier than the previous stop, {bad_fmt} malformed")
     lat0, lat1 = d["bbox_lat"]
     lon0, lon1 = d["bbox_lon"]
-    away = [r for r in t["stops.txt"] if not (lat0 <= float(r["stop_lat"]) <= lat1 and lon0 <= float(r["stop_lon"]) <= lon1)]
-    add("stops near Pune", bool(away), "every stop inside the sanity box", f"{len(away)} stops outside it")
+    located = [r for r in t["stops.txt"] if _coord(r) is not None]
+    away = [r for r in located if not (lat0 <= _coord(r)[0] <= lat1 and lon0 <= _coord(r)[1] <= lon1)]
+    add("stops near Pune", bool(away), f"every located stop inside the sanity box ({len(t['stops.txt']) - len(located)} without coordinates)",
+        f"{len(away)} stops outside it")
     return out
+
+
+BACK_TOL_M = 5.0     # a point may sit this far behind the previous one on the same link (noise)
 
 
 def stop_snap(stop_pts: np.ndarray, link_geoms: list, max_m: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -178,9 +210,11 @@ def map_match(xy: np.ndarray, link_geoms: np.ndarray, tree: shapely.STRtree, net
     sigma, beta, gap = d["sigma_m"], d["beta_m"], d["max_route_gap_m"]
     links: list[int] = []
     matched = 0
+    gaps = 0
+    last = None                      # last link of the previous run, to count jumps between runs
 
     def flush(layers, back):
-        nonlocal matched
+        nonlocal matched, gaps, last
         if not layers:
             return
         k = min(range(len(layers[-1])), key=lambda j: layers[-1][j][1])
@@ -190,14 +224,16 @@ def map_match(xy: np.ndarray, link_geoms: np.ndarray, tree: shapely.STRtree, net
             k = back[t][k] if t else 0
         seq.reverse()
         matched += len(seq)
-        prev = None
+        prev = last
         for l in seq:
             if prev is not None and l != prev:
                 via = net.path(prev, l, gap)
+                gaps += via is None
                 links.extend(via or [])
             if not links or links[-1] != l:
                 links.append(l)
             prev = l
+        last = prev
 
     layers: list[list[tuple[int, float, float]]] = []      # per point: (link, best cost so far, offset along link)
     back: list[list[int]] = []
@@ -217,6 +253,8 @@ def map_match(xy: np.ndarray, link_geoms: np.ndarray, tree: shapely.STRtree, net
             best, arg = math.inf, 0
             for j, (pl, pc, po) in enumerate(layers[-1]):
                 if pl == l:
+                    if o < po - BACK_TOL_M:                   # links are directed: no driving backwards
+                        continue
                     route = abs(o - po)
                 else:
                     path = net.path(pl, l, gap)
@@ -238,7 +276,8 @@ def map_match(xy: np.ndarray, link_geoms: np.ndarray, tree: shapely.STRtree, net
         back.append(bk)
     flush(layers, back)
     inside = sum(1 for c in cands if c)
-    return links, (matched / len(xy) if len(xy) else 0.0) if inside else 0.0
+    share = (matched / len(xy) if len(xy) else 0.0) if inside else 0.0
+    return links, share * (1 - gaps / max(len(links), 1))         # a jump in the chain counts against the match
 
 
 # --- metro ---------------------------------------------------------------------------------------
@@ -252,12 +291,10 @@ def metro_line(tags: dict) -> str | None:
     if tags.get("railway") not in ("subway", "light_rail", "construction", "proposed"):
         return None
     text = " ".join(str(tags.get(k, "")) for k in ("name", "line", "ref", "construction", "proposed")).lower()
-    if "metro" not in text and not any(k in text for k, _ in LINE_NAMES):
-        return None
     for key, name in LINE_NAMES:
-        if key in text:
+        if re.search(rf"\b{key}\b", text):
             return name
-    return "unknown"
+    return "unknown" if re.search(r"\bmetro\b", text) else None
 
 
 def metro_status(tags: dict) -> str:

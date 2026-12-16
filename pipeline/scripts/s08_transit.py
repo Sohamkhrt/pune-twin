@@ -55,8 +55,15 @@ def project(lon, lat, epsg):
     return np.asarray(e), np.asarray(n)
 
 
+def _runs(mask: np.ndarray) -> list[slice]:
+    """Slices of the contiguous True stretches of a boolean array."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(int), [0]])))
+    return [slice(a, b) for a, b in zip(edges[::2], edges[1::2])]
+
+
 def build(feed: dict, rows, geoms, net, area, epsg: int, d: dict, log=print):
     stops = feed["stops.txt"]
+    stops = [s for s in stops if tt.coord(s) is not None]             # GTFS allows stops without coordinates
     se, sn = project([float(s["stop_lon"]) for s in stops], [float(s["stop_lat"]) for s in stops], epsg)
     spts = shapely.points(np.column_stack([se, sn]))
     inside = shapely.contains(area, spts)
@@ -88,11 +95,21 @@ def build(feed: dict, rows, geoms, net, area, epsg: int, d: dict, log=print):
         pts.sort()
         e, n = project([p[1] for p in pts], [p[2] for p in pts], epsg)
         xy = np.column_stack([e, n])
-        xy = xy[shapely.contains_xy(padded, xy[:, 0], xy[:, 1])]
-        if len(xy) < 2:
+        ins = shapely.contains_xy(padded, xy[:, 0], xy[:, 1])
+        links, total, good, kept = [], 0, 0.0, []
+        for run in _runs(ins):                                         # each stretch inside the area on its own
+            seg = tt.thin(xy[run], d["shape_spacing_m"])
+            if len(seg) < 2:
+                continue
+            ls, sh = tt.map_match(seg, geoms, tree, net, d)
+            links += [l for l in ls if not links or links[-1] != l]
+            total += len(seg)
+            good += sh * len(seg)
+            kept.append(seg)
+        if not total:
             continue
-        xy = tt.thin(xy, d["shape_spacing_m"])
-        links, share = tt.map_match(xy, geoms, tree, net, d)
+        xy = np.concatenate(kept)
+        share = good / total
         shape_links[sid] = links
         trips = trips_by_shape.get(sid, [])
         patterns.append({"shape_id": sid, "route_id": trips[0]["route_id"] if trips else "", "n_trips": len(trips),
@@ -123,6 +140,11 @@ def build(feed: dict, rows, geoms, net, area, epsg: int, d: dict, log=print):
     return stop_rows, patterns, shape_links, stop_links
 
 
+def _secs(s) -> int:
+    t = tt.parse_time(s)
+    return -1 if t is None else t        # 0 (midnight) is a real time; -1 means blank
+
+
 def write_all(out: Path, feed, stop_rows, patterns, shape_links, stop_links, rows, epsg):
     out.mkdir(parents=True, exist_ok=True)
     srows = list(stop_rows.values())
@@ -148,8 +170,7 @@ def write_all(out: Path, feed, stop_rows, patterns, shape_links, stop_links, row
     ids = {t["trip_id"] for t in trips}
     st = [r for r in feed["stop_times.txt"] if r["trip_id"] in ids and r["stop_id"] in stop_rows]
     pq.write_table(pa.Table.from_pylist([{"trip_id": r["trip_id"], "stop_seq": int(r["stop_sequence"]), "stop_id": r["stop_id"],
-                                          "arrival_s": tt.parse_time(r["arrival_time"]) or -1,
-                                          "departure_s": tt.parse_time(r["departure_time"]) or -1} for r in st],
+                                          "arrival_s": _secs(r.get("arrival_time")), "departure_s": _secs(r.get("departure_time"))} for r in st],
                                         schema=pa.schema([("trip_id", pa.string()), ("stop_seq", pa.int32()), ("stop_id", pa.string()),
                                                           ("arrival_s", pa.int32()), ("departure_s", pa.int32())])),
                    out / "stop_times.parquet")
@@ -161,6 +182,13 @@ def write_all(out: Path, feed, stop_rows, patterns, shape_links, stop_links, row
     return len(trips), len(st)
 
 
+def _layer(v) -> int:
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0                         # absent, or a value like "-1;-2"
+
+
 def metro(base: Path, area, out: Path, epsg: int) -> tuple[int, int]:
     lines, stations = [], []
     for r in pq.read_table(base / "stage" / "rail.parquet").to_pylist():
@@ -169,7 +197,7 @@ def metro(base: Path, area, out: Path, epsg: int) -> tuple[int, int]:
         g = wkb.loads(r["geometry"])
         if line and area.intersects(g):
             lines.append({"osm_id": r["osm_id"], "line": line, "status": tt.metro_status(tags), "name": tags.get("name", ""),
-                          "layer": int(tags.get("layer", 0) or 0), "geom": g})
+                          "layer": _layer(tags.get("layer")), "geom": g})
     for r in pq.read_table(base / "stage" / "control.parquet").to_pylist():
         tags = json.loads(r["tags"])
         if tags.get("station") == "subway" or (tags.get("railway") == "station" and "metro" in str(tags.get("network", "")).lower()):

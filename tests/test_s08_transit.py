@@ -44,7 +44,7 @@ def test_clean_feed_passes():
     ({"stop_times.txt": [{"trip_id": "T", "stop_id": "9", "arrival_time": "06:00:00"}]}, "stop_times reference trips and stops"),
     ({"stop_times.txt": [{"trip_id": "T", "stop_id": "1", "arrival_time": "06:10:00"},
                          {"trip_id": "T", "stop_id": "2", "arrival_time": "06:05:00"}]}, "times run forward"),
-    ({"stop_times.txt": [{"trip_id": "T", "stop_id": "1", "arrival_time": ""}]}, "times run forward"),
+    ({"stop_times.txt": [{"trip_id": "T", "stop_id": "1", "arrival_time": "6:10"}]}, "times run forward"),
     ({"stops.txt": [{"stop_id": "1", "stop_lat": "28.5", "stop_lon": "73.8"}]}, "stops near Pune"),
     ({"stops.txt": [{"stop_id": "1", "stop_lat": "18.5", "stop_lon": "73.8"}] * 2}, "unique ids"),
 ])
@@ -118,13 +118,13 @@ def test_map_match_no_candidates_and_break():
     tree = shapely.STRtree(g)
     assert tt.map_match(np.array([[5000.0, 5000], [5100, 5000]]), g, tree, net, D) == ([], 0.0)
     links, share = tt.map_match(np.array([[10.0, 0], [5000, 5000], [250, 0]]), g, tree, net, D)
-    assert links == [0, 2] and share == pytest.approx(2 / 3)
+    assert links == [0, 1, 2] and share == pytest.approx(2 / 3)          # the run after the break is joined by link 1
 
 
 def test_map_match_unreachable_restarts():
     g, net = grid_net()
     links, share = tt.map_match(np.array([[250.0, 0], [50, 0]]), g, shapely.STRtree(g), net, D)   # against the one-way
-    assert links == [2, 0] and share == 1.0
+    assert links == [2, 0] and share == pytest.approx(0.5)               # the jump 2 -> 0 counts against the match
 
 
 def test_metro_line_names_and_status():
@@ -182,3 +182,60 @@ def test_pilot_outputs_are_consistent():
     trips = {r["trip_id"] for r in pq.read_table(out / "trips.parquet", columns=["trip_id"]).to_pylist()}
     st = pq.read_table(out / "stop_times.parquet", columns=["trip_id"]).column(0).to_pylist()
     assert set(st) <= trips
+
+
+def test_blank_times_and_unsorted_rows_are_fine_but_backwards_is_not():
+    ok = feed(**{"stop_times.txt": [{"trip_id": "T", "stop_id": "2", "stop_sequence": "2", "arrival_time": "06:05:00"},
+                                    {"trip_id": "T", "stop_id": "1", "stop_sequence": "1", "arrival_time": "06:00:00"},
+                                    {"trip_id": "T", "stop_id": "1", "stop_sequence": "3", "arrival_time": ""}]})
+    assert failed(tt.check_feed(ok, D)) == set()
+    bad = feed(**{"stop_times.txt": [{"trip_id": "T", "stop_id": "1", "stop_sequence": "1", "arrival_time": "06:10:00"},
+                                     {"trip_id": "T", "stop_id": "2", "stop_sequence": "2", "arrival_time": "06:05:00"}]})
+    assert "times run forward" in failed(tt.check_feed(bad, D))
+
+
+def test_blank_coordinates_and_short_rows_do_not_crash():
+    t = feed(**{"stops.txt": [{"stop_id": "1", "stop_lat": "", "stop_lon": ""}, {"stop_id": "2", "stop_lat": "18.5", "stop_lon": "73.8"}]})
+    assert "stops near Pune" not in failed(tt.check_feed(t, D))
+    assert tt.parse_time(None) is None and tt.coord({"stop_lat": "x", "stop_lon": "1"}) is None
+
+
+def test_zip_that_lies_about_its_size_is_stopped(tmp_path):
+    base = {n: "a\n1\n" for n in tt.REQUIRED}
+    base["stops.txt"] = "a\n" + "1\n" * 5000
+    make_zip(tmp_path / "f.zip", base)
+    with pytest.raises(ValueError, match="larger"):
+        tt.read_gtfs(tmp_path / "f.zip", 2000)
+
+
+def test_midnight_time_is_zero_not_missing():
+    from scripts import s08_transit
+    assert s08_transit._secs("00:00:00") == 0 and s08_transit._secs("") == -1 and s08_transit._secs(None) == -1
+
+
+def test_runs_split_a_shape_that_leaves_the_area():
+    from scripts import s08_transit
+    runs = s08_transit._runs(np.array([True, True, False, False, True, True, True]))
+    assert [(r.start, r.stop) for r in runs] == [(0, 2), (4, 7)]
+    assert s08_transit._runs(np.array([False, False])) == [] and s08_transit._layer("-1;-2") == 0 and s08_transit._layer("2") == 2
+
+
+def test_no_driving_backwards_on_a_directed_link():
+    g, net = grid_net()
+    xy = np.array([[80.0, 2], [20, 2]])                       # second point is behind the first on link 0
+    links, share = tt.map_match(xy, g, shapely.STRtree(g), net, D)
+    assert share < 1.0 or links == [0]
+
+
+def test_gap_in_chain_lowers_the_share():
+    g = np.array([LineString([(0, 0), (100, 0)]), LineString([(5000, 0), (5100, 0)])], dtype=object)
+    net = tt.Network(np.array([0, 2]), np.array([1, 3]), np.array([100.0, 100.0]))
+    d = {**D, "candidate_radius_m": 40.0}
+    links, share = tt.map_match(np.array([[50.0, 0], [5050.0, 0]]), g, shapely.STRtree(g), net, d)
+    assert share <= 0.5
+
+
+@pytest.mark.parametrize("name,want", [("Metro Line 12 extension", "unknown"), ("Pune Metro Line 1: Purple Line", "Purple"),
+                                       ("Pune Metro Line 3 (Pink Line)", "Line 3"), ("Maplestory", None)])
+def test_metro_names_use_word_boundaries(name, want):
+    assert tt.metro_line({"railway": "subway", "name": name}) == want
