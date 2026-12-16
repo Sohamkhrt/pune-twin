@@ -5,7 +5,7 @@
 epsg = 32643                 # WGS 84 / UTM zone 43N
 # Scene coordinates = UTM minus this origin (keeps float32 error tiny on the GPU).
 origin_easting = 350000.0
-origin_northing = 2030000.0
+origin_northing = 2020000.0
 
 [region]
 name = "Pune Metropolitan Region (PMC + PCMC + Hinjawadi + cantonments)"

@@ -27,7 +27,7 @@ data/                   downloads and outputs (git-ignored)
 ## Coordinates
 
 * Stored geometry: EPSG:32643 grid metres.
-* Scene: UTM minus the project origin (E 350000, N 2030000); X east, Y up, Z = -north.
+* Scene: UTM minus the project origin (E 350000, N 2020000); X east, Y up, Z = -north.
 * Grid lengths in Pune are ~0.022 % shorter than ground lengths (scale factor ~0.99978).
   `crs.ground_length()` converts link lengths for the simulation.
 * Chunks are 500 m squares aligned to the UTM grid: `crs.chunk_key(e, n)`.

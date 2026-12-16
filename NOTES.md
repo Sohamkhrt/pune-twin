@@ -6,7 +6,7 @@ Newest entries at the bottom of each section.
 ## Constraints
 
 - Target: Windows laptop, 8 GB VRAM, 16 GB RAM, PowerShell 5 (no `&&` chaining).
-- 1:1 world, EPSG:32643, 1 unit = 1 m. Scene = UTM minus origin (E 350000, N 2030000); X east, Y up, Z = -north.
+- 1:1 world, EPSG:32643, 1 unit = 1 m. Scene = UTM minus origin (E 350000, N 2020000); X east, Y up, Z = -north.
 - 60 fps at 100k instanced agents. 500 m tiles + LODs (R0..R3 = 500/1000/2000/4000 m), frustum culling, GPU instancing.
 - Sim runs in a separate process and sends binary state diffs.
 - Local servers bind to 127.0.0.1 only. Validate every user-loaded file (GTFS, scenarios). No secrets in git.
