@@ -90,3 +90,10 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - s03-roads + s04-control reviewed (/simplify, /code-review, /security-review clean) and merged into local main (no push). Origin northing now 2020000. 129 tests pass.
 - Pilot s04 after review fix: 74 mapped + 75 inferred signalised junctions, 168 controllers, 368 phases.
 - Next P1 plan script: 05 (see plan PDF). Skipped simplify items (shared report/CLI helpers, CLink vs Link, [control] config) are candidates for a later cleanup pass.
+
+## 2026-12-16 s05_peds (branch s05-peds, not merged)
+
+- Design `docs/superpowers/specs/2026-12-16-s05-peds-design.md`, plan `docs/superpowers/plans/2026-12-16-s05-peds.md`. `config/ped_defaults.toml` widths are unverified starting estimates.
+- Pilot: 983 mapped ways -> 1,454 edges; 21,665 generated sidewalks; 9 crossing joins + 276 generated crossings; 20,274 components joined, 629 stranded, 10,546 dead ends. Runs in ~20-30 s.
+- Known weakness: step 4 welds nodes of different components within 25 m with `connector` edges, which can bridge a road where no crossing exists. 10.5k dead ends mostly at generated-sidewalk ends near junction mouths. Both need a look at the preview before trusting the graph.
+- TODO before merge: /simplify, /code-review, /security-review.

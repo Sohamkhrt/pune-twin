@@ -395,6 +395,33 @@ def _components(g: Graph) -> dict[int, int]:
     return {n: roots.setdefault(find(n), len(roots) + 1) for n in g.nodes}
 
 
+def _weld(g: Graph, comp: dict[int, int], join_m: float) -> int:
+    """Join nearby nodes of different components with connector edges (shortest first, no cycles)."""
+    ids = list(g.nodes)
+    if len(ids) < 2:
+        return 0
+    pts = shapely.points([g.nodes[n] for n in ids])
+    a, b = shapely.STRtree(pts).query(pts, predicate="dwithin", distance=join_m)
+    keep = a < b
+    a, b = a[keep], b[keep]
+    d = shapely.distance(pts[a], pts[b])
+    parent = {c: c for c in set(comp.values())}
+
+    def find(c: int) -> int:
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+    n = 0
+    for k in d.argsort():
+        ca, cb = find(comp[ids[a[k]]]), find(comp[ids[b[k]]])
+        if ca != cb:
+            parent[ca] = cb
+            if g.add_edge([g.nodes[ids[a[k]]], g.nodes[ids[b[k]]]], "footway", "connector"):
+                n += 1
+    return n
+
+
 def connect(g: Graph, join_m: float = JOIN_M) -> dict:
     """Join small components to the main one (by length) within join_m; flag dead ends.
 
@@ -404,6 +431,8 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
     comp = _components(g)
     if not g.edges:
         return {"components": comp, "dead_ends": set(), "joined": 0, "stranded": []}
+    joined = _weld(g, comp, join_m)
+    comp = _components(g)
     length: dict[int, float] = defaultdict(float)
     count: dict[int, int] = defaultdict(int)
     for e in g.edges:
@@ -424,7 +453,7 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
         else:
             ops.append((best[1], t.attach(best[2], best[3])))
     t.apply()
-    joined = sum(1 for a, b in ops if g.add_edge([a, b], "footway", "connector"))
+    joined += sum(1 for a, b in ops if g.add_edge([a, b], "footway", "connector"))
     renumber(g)
     deg = _degree(g)
     ends = {n for n in g.nodes if deg[n] == 1}
