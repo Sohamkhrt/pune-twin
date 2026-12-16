@@ -17,6 +17,7 @@ Output (data/<area>/peds/):
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import time
@@ -41,7 +42,6 @@ CELL_M = 2000.0
 
 
 def read_inputs(base: Path, area):
-    import json
     stage, roads, control = base / "stage", base / "roads", base / "control"
     ways = []
     for r in pq.read_table(stage / "peds.parquet").to_pylist():
@@ -127,9 +127,9 @@ def edge_rows(g: peds.Graph) -> list[dict]:
 
 
 def preview_graph(page: Path, g: peds.Graph, info: dict | None, bbox: BBox, title: str) -> Path:
-    layers = [PreviewLayer("walkways by source", "line", to_features(edge_rows(g)), color_by="src")]
-    layers.append(PreviewLayer("walkways by kind", "line", to_features(edge_rows(g)), color_by="kind",
-                               visible=False))
+    rows = edge_rows(g)
+    layers = [PreviewLayer("walkways by source", "line", to_features(rows), color_by="src"),
+              PreviewLayer("walkways by kind", "line", to_features(rows), color_by="kind", visible=False)]
     warnings = []
     if info:
         pts = [{"what": "dead end", "geometry": wkb.dumps(Point(g.nodes[n]))} for n in info["dead_ends"]]
@@ -191,15 +191,15 @@ def main(argv: list[str] | None = None) -> None:
 
     write_graph(out, g, info, cfg.epsg)
     cells = coverage(g, info) if args.report else None
-    if not cells:
-        for name in ("report.parquet", "report.csv"):
-            (out / name).unlink(missing_ok=True)   # stale output of an earlier run
     if cells:
         geoparquet.write(out / "report.parquet", {k: [c[k] for c in cells] for k in cells[0] if k != "geom"},
                          [wkb.dumps(c["geom"]) for c in cells], cfg.epsg, ["Polygon"])
         pa.csv.write_csv(pa.Table.from_pylist([{k: v for k, v in c.items() if k != "geom"} for c in cells]),
                          out / "report.csv")
         print(f"Report: {len(cells):,} cells -> {out / 'report.csv'}")
+    else:
+        for name in ("report.parquet", "report.csv"):
+            (out / name).unlink(missing_ok=True)   # stale output of an earlier run
     print(f"Wrote {out} in {time.time() - t0:,.1f} s")
 
     if args.preview:

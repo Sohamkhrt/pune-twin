@@ -97,3 +97,5 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - Pilot: 983 mapped ways -> 1,454 edges; 21,665 generated sidewalks; 9 crossing joins + 276 generated crossings; 20,274 components joined, 629 stranded, 10,546 dead ends. Runs in ~20-30 s.
 - Known weakness: step 4 welds nodes of different components within 25 m with `connector` edges, which can bridge a road where no crossing exists. 10.5k dead ends mostly at generated-sidewalk ends near junction mouths. Both need a look at the preview before trusting the graph.
 - TODO before merge: /simplify, /code-review, /security-review.
+
+- 2026-12-16 s05 after review: welds stay on one layer and refuse to cross road kerbs (pilot 814 stranded, 11,683 dead ends). /simplify applied (shared union-find, Graph.node_layers, attrs.parse_layer/parse_width). Skipped, candidates for later: vectorise _Targets.nearest/_insert/build_mapped snapping and generate_sidewalks (efficiency review), shared report/preview helpers across s03-s05, Enum for edge kind/src, PedParams config, noding module, move coverage into peds.py.

@@ -6,9 +6,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import shapely
 import shapely.ops
 from shapely.geometry import LineString, Point
+
+from pune_twin.roads.attrs import parse_layer, parse_width
 
 DEFAULTS_PATH = Path(__file__).resolve().parents[2] / "config" / "ped_defaults.toml"
 NODE_TOL_M = 0.3         # an endpoint this close to another way's line joins it
@@ -60,6 +63,14 @@ class Graph:
         self.edges.append(e)
         return e
 
+    def node_layers(self) -> dict[int, set[int]]:
+        """Layers of the edges touching each node."""
+        out: dict[int, set[int]] = defaultdict(set)
+        for e in self.edges:
+            out[e.from_node].add(e.layer)
+            out[e.to_node].add(e.layer)
+        return out
+
 
 def load_ped_defaults(path: Path = DEFAULTS_PATH) -> dict:
     with open(path, "rb") as f:
@@ -89,18 +100,13 @@ def classify_way(tags: dict) -> tuple[str, bool] | None:
 
 
 def _layer(tags: dict, kind: str) -> int:
-    try:
-        return int(float(tags["layer"]))
-    except (KeyError, ValueError):
-        return 1 if kind == "bridge" else -1 if kind == "subway" else 0
+    v = parse_layer(tags.get("layer", ""))
+    return v if v is not None else 1 if kind == "bridge" else -1 if kind == "subway" else 0
 
 
 def _width(tags: dict) -> float | None:
-    try:
-        w = float(str(tags["width"]).split()[0])
-    except (KeyError, ValueError, IndexError):
-        return None
-    return w if w > 0 else None
+    w = parse_width(tags.get("width", ""))
+    return w if w and w > 0 else None
 
 
 def _insert(coords: list[tuple[float, float]], pt: tuple[float, float]) -> None:
@@ -387,18 +393,19 @@ def generate_crossings(g: Graph, signals: list[dict], arms: dict[int, list[dict]
 JOIN_M = 25.0
 
 
+def _find(parent: dict, x):
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
 def _components(g: Graph) -> dict[int, int]:
     parent = {n: n for n in g.nodes}
-
-    def find(n: int) -> int:
-        while parent[n] != n:
-            parent[n] = parent[parent[n]]
-            n = parent[n]
-        return n
     for e in g.edges:
-        parent[find(e.from_node)] = find(e.to_node)
+        parent[_find(parent, e.from_node)] = _find(parent, e.to_node)
     roots: dict[int, int] = {}
-    return {n: roots.setdefault(find(n), len(roots) + 1) for n in g.nodes}
+    return {n: roots.setdefault(_find(parent, n), len(roots) + 1) for n in g.nodes}
 
 
 class _Barriers:
@@ -423,25 +430,19 @@ def _weld(g: Graph, comp: dict[int, int], join_m: float, barriers: _Barriers) ->
     a, b = shapely.STRtree(pts).query(pts, predicate="dwithin", distance=join_m)
     keep = a < b
     a, b = a[keep], b[keep]
-    layers: dict[int, set[int]] = defaultdict(set)
-    for e in g.edges:
-        layers[e.from_node].add(e.layer)
-        layers[e.to_node].add(e.layer)
+    compv = np.array([comp[n] for n in ids])
+    differ = compv[a] != compv[b]                     # same-component pairs are the bulk and useless
+    a, b = a[differ], b[differ]
+    layers = g.node_layers()
     same = [bool(layers[ids[i]] & layers[ids[j]]) for i, j in zip(a, b)]   # never weld across layers
     a, b = a[same], b[same]
     free = [not barriers.blocks(g.nodes[ids[i]], g.nodes[ids[j]]) for i, j in zip(a, b)]
     a, b = a[free], b[free]
     d = shapely.distance(pts[a], pts[b])
     parent = {c: c for c in set(comp.values())}
-
-    def find(c: int) -> int:
-        while parent[c] != c:
-            parent[c] = parent[parent[c]]
-            c = parent[c]
-        return c
     n = 0
     for k in d.argsort():
-        ca, cb = find(comp[ids[a[k]]]), find(comp[ids[b[k]]])
+        ca, cb = _find(parent, comp[ids[a[k]]]), _find(parent, comp[ids[b[k]]])
         if ca != cb:
             parent[ca] = cb
             if g.add_edge([g.nodes[ids[a[k]]], g.nodes[ids[b[k]]]], "footway", "connector"):
@@ -469,10 +470,7 @@ def connect(g: Graph, join_m: float = JOIN_M, barriers: list[list[tuple[float, f
     main = max(length, key=length.get)
     t = _Targets(g, edges=[e for e in g.edges if comp[e.from_node] == main])
     ops, stranded = [], []
-    node_layers: dict[int, set[int]] = defaultdict(set)
-    for e in g.edges:
-        node_layers[e.from_node].add(e.layer)
-        node_layers[e.to_node].add(e.layer)
+    node_layers = g.node_layers()
     members: dict[int, list[int]] = defaultdict(list)
     for n, k in comp.items():
         members[k].append(n)
@@ -482,15 +480,11 @@ def connect(g: Graph, join_m: float = JOIN_M, barriers: list[list[tuple[float, f
             hit = t.nearest(g.nodes[n], join_m, node_layers[n])
             if hit is not None and (best is None or hit[0] < best[0]):
                 best = (hit[0], g.nodes[n], hit[1], hit[2])
-        if best is None:
-            xs = g.nodes[members[c][0]]
-            stranded.append({"node": members[c][0], "edges": count[c], "x": xs[0], "y": xs[1]})
+        if best is None or bar.blocks(best[1], best[3]):
+            n0 = members[c][0]
+            stranded.append({"node": n0, "edges": count[c], "x": g.nodes[n0][0], "y": g.nodes[n0][1]})
         else:
-            if bar.blocks(best[1], best[3]):
-                stranded.append({"node": members[c][0], "edges": count[c], "x": g.nodes[members[c][0]][0],
-                                 "y": g.nodes[members[c][0]][1]})
-            else:
-                ops.append((best[1], t.attach(best[2], best[3])))
+            ops.append((best[1], t.attach(best[2], best[3])))
     t.apply()
     joined += sum(1 for a, b in ops if g.add_edge([a, b], "footway", "connector"))
     renumber(g)
