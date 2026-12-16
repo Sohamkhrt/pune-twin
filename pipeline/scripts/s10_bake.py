@@ -8,6 +8,7 @@ Chunk files (format in pune_twin/bake.py), one per chunk group at each render ti
     R2 2 km    primary to tertiary roads, ground at 40 m
     R3 4 km    trunk and primary roads, ground at 80 m, building height field
 Graphs for the engine: road_graph.bin (directed CSR, turn bans) and ped_graph.bin (undirected CSR).
+Signal plans: signals.bin (controllers, phases, approach links).
 Timetables: transit.bin (stops, route patterns as link chains, trips and stop times) when s08_transit has run.
 A failed s11_validate report stops the bake unless --force. PMTiles for 2D overviews are not written yet: they need an MVT encoder (tippecanoe or a Python one).
 
@@ -250,6 +251,34 @@ def ped_graph(t: dict, kinds: list[str]) -> bytes:
                       "pg_width": wd[order]})
 
 
+def signals_bin(base: Path) -> bytes | None:
+    """Fixed-time signal plans for the engine: per controller its phases, per phase the incoming links that get green."""
+    d = base / "control"
+    if not (d / "signals.parquet").exists() or not (d / "signal_phases.parquet").exists():
+        return None
+    ctl = sorted(pq.read_table(d / "signals.parquet", columns=["controller_id", "src", "cycle_s"]).to_pylist(),
+                 key=lambda r: r["controller_id"])
+    ph = pq.read_table(d / "signal_phases.parquet").to_pylist()
+    by: dict[int, list[dict]] = {}
+    for p in ph:
+        by.setdefault(p["controller_id"], []).append(p)
+    rows = [(i, p) for i, c in enumerate(ctl) for p in sorted(by.get(c["controller_id"], []), key=lambda p: p["phase"])]
+    n_ph = np.bincount([i for i, _ in rows], minlength=len(ctl))
+    ap = [list(p["approach_links"] or []) for _, p in rows]
+    off = lambda c: np.concatenate([[0], np.cumsum(c)]).astype(np.uint32)       # noqa: E731
+    return bake.pack({
+        "sg_id": np.array([c["controller_id"] for c in ctl], np.int64),
+        "sg_cycle": np.array([c["cycle_s"] for c in ctl], np.float32),
+        "sg_inferred": np.array([c["src"] != "osm" for c in ctl], np.uint8),
+        "sg_ph_off": off(n_ph),
+        "sg_ph_start": np.array([p["start_s"] for _, p in rows], np.float32),
+        "sg_ph_green": np.array([p["green_s"] for _, p in rows], np.float32),
+        "sg_ph_amber": np.array([p["amber_s"] for _, p in rows], np.float32),
+        "sg_ph_allred": np.array([p["all_red_s"] for _, p in rows], np.float32),
+        "sg_ap_off": off([len(a) for a in ap]),
+        "sg_ap_link": np.array([l for a in ap for l in a], np.int64)})
+
+
 def transit_bin(base: Path, origin: tuple[float, float]) -> tuple[bytes, dict] | None:
     """Stops, route patterns (link chains) and timetabled trips in CSR form; None when s08 has not run."""
     d = base / "transit"
@@ -371,6 +400,9 @@ def main(argv: list[str] | None = None) -> None:
     manifest["overview"] = {"file": "overview.pmtiles", "zooms": list(OVERVIEW_ZOOMS), "tiles": n_tiles}
     print(f"Overview: {n_tiles:,} tiles, {(out / 'overview.pmtiles').stat().st_size / 1e6:,.1f} MB")
     (out / "road_graph.bin").write_bytes(road_graph(t))
+    sg = signals_bin(base)
+    if sg:
+        (out / "signals.bin").write_bytes(sg)
     (out / "ped_graph.bin").write_bytes(ped_graph(t, f["ped_kinds"]))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     print(f"Graphs: road {(out / 'road_graph.bin').stat().st_size / 1e6:.1f} MB, "

@@ -11,3 +11,5 @@ __pycache__/
 node_modules/
 viewer/dist/
 viewer/shot*.png
+
+sim/target/

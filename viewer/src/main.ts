@@ -5,6 +5,7 @@ import { NO_FEATURE } from "./mesh";
 import { plan, SIZES, type Node } from "./lod";
 import { Ruler } from "./ruler";
 import { Store, type Manifest } from "./store";
+import { Vehicles } from "./vehicles";
 
 const BASE = "/bake";
 const SKY = 0xa9c4dd;
@@ -57,6 +58,11 @@ async function start(): Promise<void> {
 
   const visible = new Map<string, Node>();
   const ruler = new Ruler(scene, camera, () => [...visible.keys()].map((k) => store.entries.get(k)!.group), document.body);
+  const vehicles = new Vehicles(scene, [E0, N0], store.locate);
+  const engineUrl = new URLSearchParams(location.search).get("engine");
+  if (engineUrl) vehicles.connect(engineUrl); // e.g. ?engine=ws://127.0.0.1:8787
+  let paused = false;
+  let speedX = 1;
   const split = new Set<string>();
   const shown = new Set<string>();
 
@@ -71,6 +77,9 @@ async function start(): Promise<void> {
   window.addEventListener("keydown", (e) => {
     if (e.code === "KeyR") ruler.toggle();
     if (e.code === "KeyP") store.setProvenance(!store.provenance);
+    if (e.code === "Space") vehicles.send(paused ? "play" : "pause"), (paused = !paused);
+    if (e.code === "BracketRight") vehicles.send(`speed ${(speedX = Math.min(speedX * 2, 32))}`);
+    if (e.code === "BracketLeft") vehicles.send(`speed ${(speedX = Math.max(speedX / 2, 0.5))}`);
     if (e.code === "Escape") {
       ruler.clear();
       panel.style.display = "none";
@@ -150,6 +159,7 @@ async function start(): Promise<void> {
         visible.set(k, d);
       }
     }
+    vehicles.update();
     ruler.update(innerWidth, innerHeight);
     renderer.render(scene, camera);
     frames++;
@@ -164,6 +174,7 @@ async function start(): Promise<void> {
         `chunks R0 ${per[0]} R1 ${per[1]} R2 ${per[2]} R3 ${per[3]} | ${(store.loadedBytes / 1e6).toFixed(0)} MB | loading ${store.queued}\n` +
         `WASD move, drag look, wheel speed, Shift fast, Q/E down/up, G street/fly, R ruler (click two points), Esc clear\n` +
         `click: inspect a road, building or walkway (when the ruler is off) | ${renderer.info.render.calls} draw calls, ${(renderer.info.render.triangles / 1e6).toFixed(2)}M triangles\n` +
+        `engine: ${vehicles.status}${vehicles.frame ? ` | t ${vehicles.frame.time.toFixed(0)} s, ${vehicles.frame.n} vehicles, ${vehicles.placed} drawn, ${vehicles.skipped} on links not loaded` : ""} | Space pause, [ ] speed\n` +
         `P provenance: green measured, amber derived, red guessed or default${store.provenance ? " (ON)" : ""}`;
     }
     void dirty;

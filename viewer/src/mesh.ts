@@ -42,6 +42,7 @@ export interface ChunkMeshes {
   controls: { pos: Float32Array; kind: Uint8Array } | null;
   lamps: Float32Array | null; // x, y, z per street light (inferred from lighting level, finest tier only)
   attrs: Attrs;
+  lines: { id: Float64Array; start: Uint32Array; count: Uint32Array; xy: Float32Array } | null; // finest tier only: where vehicles are placed
   groundGrid: Float32Array; // GRID_N x GRID_N metres, row = south to north, for height queries
   bytes: number;
 }
@@ -433,6 +434,7 @@ export function buildChunk(s: Sections, tier: number, pedKinds: string[]): Chunk
     controls,
     lamps: tier === 0 ? lamps(s, gAt) : null,
     attrs: attrs(s),
+    lines: tier === 0 && s["rd_id"] ? { id: toF64(s["rd_id"] as BigInt64Array), start: u32(s, "rd_start")!.slice(), count: u32(s, "rd_count")!.slice(), xy: f32(s, "rd_xy")!.slice() } : null,
     groundGrid: grid,
     bytes: 0,
   };

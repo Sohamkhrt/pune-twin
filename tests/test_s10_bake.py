@@ -144,3 +144,20 @@ def test_pilot_transit_bin_is_consistent():
     assert s["tr_st_off"][-1] == len(s["tr_st_stop"]) and len(s["tr_st_off"]) == len(s["tr_trip_pat"]) + 1
     assert s["tr_st_stop"].max() < len(meta["stops"]) and s["tr_trip_pat"].max() < len(meta["patterns"])
     assert s["tr_trip_route"].max() < len(meta["routes"]) and (np.diff(s["tr_st_off"].astype(np.int64)) >= 0).all()
+
+
+def test_signals_bin_phases_and_approaches(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from scripts import s10_bake
+    d = tmp_path / "control"
+    d.mkdir()
+    pq.write_table(pa.table({"controller_id": [20, 10], "src": ["osm", "inferred"], "cycle_s": [90, 120]}), d / "signals.parquet")
+    pq.write_table(pa.table({"controller_id": [10, 10, 20], "phase": [2, 1, 1], "start_s": [60, 0, 0], "green_s": [50, 55, 80],
+                             "amber_s": [3, 3, 3], "all_red_s": [2, 2, 2],
+                             "approach_links": [[7, 8], [5], [9]], "src": ["default"] * 3}), d / "signal_phases.parquet")
+    s = bake.unpack(s10_bake.signals_bin(tmp_path))
+    assert s["sg_id"].tolist() == [10, 20] and s["sg_inferred"].tolist() == [1, 0]     # sorted by controller id
+    assert s["sg_ph_off"].tolist() == [0, 2, 3] and s["sg_ph_start"].tolist() == [0, 60, 0]   # phases sorted by number
+    assert s["sg_ap_off"].tolist() == [0, 1, 3, 4] and s["sg_ap_link"].tolist() == [5, 7, 8, 9]
+    assert s10_bake.signals_bin(tmp_path / "nothing") is None

@@ -69,6 +69,7 @@ export class Store {
   private workers: Worker[] = [];
   private next = 0;
   private turn = 0;
+  private links = new Map<number, { entry: Entry; i: number }>(); // link id -> its polyline in a loaded finest-tier chunk
   provenance = false;
   budgetBytes = 700e6;
   loadedBytes = 0;
@@ -122,6 +123,7 @@ export class Store {
     const group = this.build(r.meshes);
     const e: Entry = { node: p.node, meshes: r.meshes, group, bytes: r.meshes.bytes, used: performance.now() };
     this.entries.set(key(p.node), e);
+    if (r.meshes.lines) r.meshes.lines.id.forEach((id, i) => this.links.set(id, { entry: e, i }));
     this.loadedBytes += e.bytes;
     this.onLoaded();
   }
@@ -201,9 +203,19 @@ export class Store {
         if (o instanceof Mesh || o instanceof InstancedMesh) o.geometry !== poleGeo && o.geometry !== lampGeo && o.geometry.dispose();
       });
       this.entries.delete(k);
+      e.meshes.lines?.id.forEach((id) => this.links.delete(id));
       this.loadedBytes -= e.bytes;
     }
   }
+
+  /** Polyline of a road link in a loaded finest-tier chunk, in chunk-local metres, plus the chunk origin. */
+  locate = (linkId: number) => {
+    const hit = this.links.get(linkId);
+    const l = hit?.entry.meshes.lines;
+    if (!hit || !l) return null;
+    const [ox, oy] = hit.entry.meshes.origin;
+    return { xy: l.xy, start: l.start[hit.i]!, count: l.count[hit.i]!, ox, oy, ground: (e: number, n: number) => this.groundAt(e, n) ?? 0 };
+  };
 
   /** Ground height at UTM (e, n) from the finest loaded chunk there, or null if nothing covers it. */
   groundAt(e: number, n: number): number | null {
