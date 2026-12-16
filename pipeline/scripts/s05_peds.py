@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> None:
         n = peds.generate_crossings(g, signals, arms)
         print(f"Step 3: {j:,} crossing joins, {n:,} generated crossings")
     if args.step >= 4:
-        info = peds.connect(g)
+        info = peds.connect(g, barriers=[k["coords"] for k in kerbs])
         print(f"Step 4: {info['joined']:,} components joined, {len(info['stranded']):,} stranded, "
               f"{len(info['dead_ends']):,} dead ends")
 

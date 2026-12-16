@@ -48,3 +48,15 @@ def test_weld_never_joins_across_layers():
                            {"osm_id": 2, "tags": {"highway": "footway", "tunnel": "yes", "layer": "-1"},
                             "coords": [(X0 + 100, Y0 + 15), (X0 + 100, Y0 + 40)]}])
     assert peds.connect(g)["joined"] == 0
+
+
+def test_weld_refuses_to_cross_a_kerb():
+    g = peds.build_mapped([way(1, [(0, 0), (200, 0)]), way(2, [(100, 15), (100, 40)])])
+    kerb = [(X0 - 10, Y0 + 8), (X0 + 210, Y0 + 8)]
+    r = peds.connect(g, barriers=[kerb])
+    assert r["joined"] == 0 and len(r["stranded"]) == 1
+
+
+def test_weld_allowed_when_kerb_not_between():
+    g = peds.build_mapped([way(1, [(0, 0), (200, 0)]), way(2, [(100, 15), (100, 40)])])
+    assert peds.connect(g, barriers=[[(X0 - 10, Y0 + 50), (X0 + 210, Y0 + 50)]])["joined"] == 1

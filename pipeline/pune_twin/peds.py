@@ -401,7 +401,20 @@ def _components(g: Graph) -> dict[int, int]:
     return {n: roots.setdefault(find(n), len(roots) + 1) for n in g.nodes}
 
 
-def _weld(g: Graph, comp: dict[int, int], join_m: float) -> int:
+class _Barriers:
+    """Road kerb lines; a connector that crosses one would walk across a road with no crossing."""
+
+    def __init__(self, lines: list[list[tuple[float, float]]] | None):
+        self.geoms = [LineString(c) for c in lines or [] if len(c) > 1]
+        self.tree = shapely.STRtree(self.geoms) if self.geoms else None
+
+    def blocks(self, p, q) -> bool:
+        if self.tree is None:
+            return False
+        return len(self.tree.query(LineString([p, q]), predicate="intersects")) > 0
+
+
+def _weld(g: Graph, comp: dict[int, int], join_m: float, barriers: _Barriers) -> int:
     """Join nearby nodes of different components with connector edges (shortest first, no cycles)."""
     ids = list(g.nodes)
     if len(ids) < 2:
@@ -416,6 +429,8 @@ def _weld(g: Graph, comp: dict[int, int], join_m: float) -> int:
         layers[e.to_node].add(e.layer)
     same = [bool(layers[ids[i]] & layers[ids[j]]) for i, j in zip(a, b)]   # never weld across layers
     a, b = a[same], b[same]
+    free = [not barriers.blocks(g.nodes[ids[i]], g.nodes[ids[j]]) for i, j in zip(a, b)]
+    a, b = a[free], b[free]
     d = shapely.distance(pts[a], pts[b])
     parent = {c: c for c in set(comp.values())}
 
@@ -434,7 +449,7 @@ def _weld(g: Graph, comp: dict[int, int], join_m: float) -> int:
     return n
 
 
-def connect(g: Graph, join_m: float = JOIN_M) -> dict:
+def connect(g: Graph, join_m: float = JOIN_M, barriers: list[list[tuple[float, float]]] | None = None) -> dict:
     """Join small components to the main one (by length) within join_m; flag dead ends.
 
     Returns {"components": node -> component id (after joining), "dead_ends": set of node ids,
@@ -443,7 +458,8 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
     comp = _components(g)
     if not g.edges:
         return {"components": comp, "dead_ends": set(), "joined": 0, "stranded": []}
-    joined = _weld(g, comp, join_m)
+    bar = _Barriers(barriers)
+    joined = _weld(g, comp, join_m, bar)
     comp = _components(g)
     length: dict[int, float] = defaultdict(float)
     count: dict[int, int] = defaultdict(int)
@@ -470,7 +486,11 @@ def connect(g: Graph, join_m: float = JOIN_M) -> dict:
             xs = g.nodes[members[c][0]]
             stranded.append({"node": members[c][0], "edges": count[c], "x": xs[0], "y": xs[1]})
         else:
-            ops.append((best[1], t.attach(best[2], best[3])))
+            if bar.blocks(best[1], best[3]):
+                stranded.append({"node": members[c][0], "edges": count[c], "x": g.nodes[members[c][0]][0],
+                                 "y": g.nodes[members[c][0]][1]})
+            else:
+                ops.append((best[1], t.attach(best[2], best[3])))
     t.apply()
     joined += sum(1 for a, b in ops if g.add_edge([a, b], "footway", "connector"))
     renumber(g)
