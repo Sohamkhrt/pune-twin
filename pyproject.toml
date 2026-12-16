@@ -22,19 +22,12 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "psutil>=6"]
 
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
-[tool.setuptools.packages.find]
-where = ["pipeline"]
-
-[tool.setuptools.package-data]
-pune_twin = ["*.html"]
-
 [tool.setuptools.packages.find]
 where = ["pipeline"]
 include = ["pune_twin*"]
+
+[tool.setuptools.package-data]
+pune_twin = ["*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
