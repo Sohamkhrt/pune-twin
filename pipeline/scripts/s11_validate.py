@@ -4,7 +4,7 @@
 
 Checks: sampled road lengths against geodesic measurements, known points, road and walkway graph
 connectivity, and the shares of guessed signals, sidewalks and lane counts. GTFS stops and shapes are
-skipped until 08_transit exists. Thresholds: config/validate.toml.
+skipped until s08_transit has run. Thresholds: config/validate.toml.
 
 Needs data/<area> from s03 (step 5), s04 and s05. Exit code 1 when a check fails.
 
@@ -44,7 +44,8 @@ def run_checks(base: Path, epsg: int, d: dict) -> list[dict]:
         v.check_lengths([r["length_ground_m"] for r in links], polylines, epsg, d["length_sample"],
                         d["length_tolerance"], d["seed"]),
         v.check_known_points(d.get("known_point", []), node_xy, epsg, d["position_tolerance_m"]),
-        v.check_transit(),
+        v.check_transit(pq.read_table(base / "transit" / "patterns.parquet", columns=["quality"]).to_pylist()
+                        if (base / "transit" / "patterns.parquet").exists() else [], d["transit_ok_share"]),
         v.check_connected("road graph connected", from_ids, to_ids, d["main_component_min"]),
         v.check_connected("walkway graph connected", np.array(pe.column("from_node").to_pylist(), np.int64),
                           np.array(pe.column("to_node").to_pylist(), np.int64), d["main_component_min"]),
@@ -67,8 +68,7 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     cfg = load()
     base = config.area_dir(args.area)
-    need = ["roads/links.parquet", "roads/nodes.parquet", "peds/ped_edges.parquet", "control/signals.parquet"]
-    missing = [p for p in need if not (base / p).exists()]
+    missing = [p for p in v.INPUTS if not (base / p).exists()]
     if missing:
         sys.exit(f"{base} incomplete, missing {', '.join(missing)}. Run s03_roads (step 5), s04_control and s05_peds "
                  f"with --area {args.area}")

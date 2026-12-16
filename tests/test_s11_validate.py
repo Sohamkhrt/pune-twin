@@ -124,3 +124,20 @@ def test_stale_report_blocks_bake_until_revalidated(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as e:
         s10_bake.main(["--area", "pilot"])
     assert "out of date" in str(e.value) and "ped_edges" in str(e.value)
+
+
+def test_check_transit_pass_fail_skipped():
+    good = [{"quality": "ok"}] * 9 + [{"quality": "poor"}]
+    assert v.check_transit(good, 0.9)["status"] == "pass"
+    assert v.check_transit(good, 0.95)["status"] == "fail"
+    assert v.check_transit([], 0.9)["status"] == "skipped"
+
+
+def test_write_rows_infers_types_and_handles_empty(tmp_path):
+    import pyarrow.parquet as pq
+    from shapely.geometry import Point
+    from pune_twin import geoparquet
+    assert geoparquet.write_rows(tmp_path / "a.parquet", [{"id": 1, "geom": Point(0, 0)}], 32643) == 1
+    assert b"Point" in pq.read_metadata(tmp_path / "a.parquet").metadata[b"geo"]
+    assert geoparquet.write_rows(tmp_path / "b.parquet", [], 32643) == 0
+    assert b"Polygon" in pq.read_metadata(tmp_path / "b.parquet").metadata[b"geo"]

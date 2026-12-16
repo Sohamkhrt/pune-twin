@@ -110,3 +110,5 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
 - Review leftovers: s11 gate does not detect stale reports; hand-placed known points still to be surveyed (config/validate.toml); simplify not run on s06-s11; earlier-skipped vectorisation items remain.
 
 - 2026-12-17: full region run done (s03 s04 s05 s06 s07 s09 s11 s10, all pass; bake R0 10,903 chunks 197 MB, graphs 10.5 + 30.2 MB). Remaining: 08_transit (needs GTFS), PMTiles, /simplify on s06-s11, hand-surveyed known points, perf budget tests for s06-s11, previews not eyeballed.
+
+- 2026-12-17 /simplify on s06-s11 applied: config.load_toml, geoparquet.write_rows, s11 real transit check (data/<area>/transit patterns, threshold transit_ok_share). Deferred: shared links reader (read_links) and from_wkb/numpy bulk decoding in s06/s07/s10/s11 (about 20-60 s each on region, scipy would help: not installed); snap_nearest into a spatial module; moving s10 LOD policy and graph builders into bake.py; area_polygon out of s03_roads; check registry in validate.py; shared stage-tag reader.

@@ -89,10 +89,7 @@ def build(rows, lu, lu_use, nodes, links, d) -> list[dict]:
 
 
 def write_buildings(out: Path, rows: list[dict], epsg: int) -> None:
-    keys = [k for k in rows[0] if k != "geom"] if rows else []
-    types = sorted({r["geom"].geom_type for r in rows}) or ["Polygon"]
-    geoparquet.write(out / "buildings.parquet", {k: [r[k] for r in rows] for k in keys},
-                     [wkb.dumps(r["geom"]) for r in rows], epsg, types)
+    geoparquet.write_rows(out / "buildings.parquet", rows, epsg)
 
 
 def coverage(rows: list[dict]) -> list[dict]:

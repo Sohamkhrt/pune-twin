@@ -1,7 +1,7 @@
 """s11 validation checks. Each check returns {"name", "status": pass|fail|skipped, "detail": str, ...}."""
 from __future__ import annotations
 
-import tomllib
+from pune_twin.config import load_toml
 from collections import Counter
 from pathlib import Path
 
@@ -15,8 +15,7 @@ GEOD = Geod(ellps="WGS84")
 
 
 def load_defaults(path: Path = DEFAULTS_PATH) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return load_toml(path)
 
 
 def result(name: str, status: str, detail: str, **extra) -> dict:
@@ -103,16 +102,23 @@ def inferred_shares(signal_src: list[str], ped_src: list[str], ped_length: list[
                   signals=sig, sidewalks=ped, lanes=lane)
 
 
-def check_transit() -> dict:
-    return result("GTFS stops and shapes", "skipped", "08_transit not built: no GTFS feed staged")
+def check_transit(patterns: list[dict], min_ok_share: float) -> dict:
+    """Share of route patterns whose shape matched the road network well (from s08)."""
+    name = "GTFS shapes matched to roads"
+    if not patterns:
+        return result(name, "skipped", "no s08_transit output")
+    ok = sum(p["quality"] == "ok" for p in patterns) / len(patterns)
+    return result(name, "pass" if ok >= min_ok_share else "fail",
+                  f"{ok:.1%} of {len(patterns):,} route patterns matched well (needs {min_ok_share:.0%})")
 
 
 INPUTS = ["roads/links.parquet", "roads/nodes.parquet", "peds/ped_edges.parquet", "control/signals.parquet"]
+OPTIONAL_INPUTS = ["transit/patterns.parquet"]       # read when s08 has run
 
 
 def input_stamps(base: Path) -> dict[str, int]:
     """Modification time of every file a validation run read, so a later bake can tell the report is stale."""
-    return {p: (base / p).stat().st_mtime_ns for p in INPUTS if (base / p).exists()}
+    return {p: (base / p).stat().st_mtime_ns for p in INPUTS + OPTIONAL_INPUTS if (base / p).exists()}
 
 
 def stale_inputs(base: Path, stamps: dict[str, int]) -> list[str]:

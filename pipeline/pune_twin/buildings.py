@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-import tomllib
+from pune_twin.config import load_toml
 from pathlib import Path
 
 import numpy as np
@@ -19,8 +19,7 @@ SMALL_DENSE_M2 = 80.0
 
 
 def load_defaults(path: Path = DEFAULTS_PATH) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return load_toml(path)
 
 
 def _float(v) -> float | None:

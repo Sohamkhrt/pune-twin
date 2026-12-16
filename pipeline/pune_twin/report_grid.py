@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from shapely import wkb
 from shapely.geometry import box
 
 from . import geoparquet
@@ -23,8 +22,7 @@ def cell_box(key: tuple[int, int], cell_m: float = CELL_M):
 def write_cells(out: Path, stem: str, cells: list[dict], epsg: int) -> None:
     """`<stem>.parquet` (cell polygons) and `<stem>.csv` (same rows without the geometry)."""
     keys = [k for k in cells[0] if k != "geom"] if cells else []
-    geoparquet.write(out / f"{stem}.parquet", {k: [c[k] for c in cells] for k in keys},
-                     [wkb.dumps(c["geom"]) for c in cells], epsg, ["Polygon"])
+    geoparquet.write_rows(out / f"{stem}.parquet", cells, epsg, ["Polygon"])
     with open(out / f"{stem}.csv", "w", encoding="utf-8", newline="") as f:
         f.write(",".join(keys) + "\n")
         for c in cells:

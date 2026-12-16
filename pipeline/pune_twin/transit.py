@@ -6,7 +6,7 @@ import heapq
 import io
 import math
 import re
-import tomllib
+from pune_twin.config import load_toml
 import zipfile
 from collections import defaultdict
 from pathlib import Path
@@ -20,8 +20,7 @@ OPTIONAL = {"calendar.txt", "calendar_dates.txt", "shapes.txt", "feed_info.txt"}
 
 
 def load_defaults(path: Path = DEFAULTS_PATH) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return load_toml(path)
 
 
 def read_gtfs(path: Path, max_bytes: int) -> dict[str, list[dict]]:

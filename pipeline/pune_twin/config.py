@@ -53,6 +53,11 @@ class Config:
     junction_merge_m: float
 
 
+def load_toml(path: Path) -> dict:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
 def area_dir(area: str) -> Path:
     """Data directory of one area: data/region or data/pilot."""
     if area not in AREAS:

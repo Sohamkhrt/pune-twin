@@ -64,9 +64,7 @@ def structures(links: list[dict], ground: tr.Grid, d: dict) -> list[dict]:
 
 
 def write_structures(out: Path, rows: list[dict], epsg: int) -> None:
-    keys = [k for k in rows[0] if k != "geom"] if rows else []
-    geoparquet.write(out / "structures.parquet", {k: [r[k] for r in rows] for k in keys},
-                     [wkb.dumps(r["geom"]) for r in rows], epsg, ["LineString"])
+    geoparquet.write_rows(out / "structures.parquet", rows, epsg, ["LineString"])
 
 
 def preview_terrain(page: Path, ground: tr.Grid, rows: list[dict], bbox: BBox, title: str, epsg: int) -> Path:

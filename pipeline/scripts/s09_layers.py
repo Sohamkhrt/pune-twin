@@ -28,6 +28,7 @@ from shapely import wkb
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pune_twin import config, geoparquet  # noqa: E402
 from pune_twin import layers as ly  # noqa: E402
+from pune_twin.buildings import snap_nearest  # noqa: E402
 from pune_twin.config import AREAS, BBox, load  # noqa: E402
 from pune_twin.preview import PreviewLayer, serve, to_features, write_preview  # noqa: E402
 
@@ -67,7 +68,7 @@ def build_links(links, use_by_link, lamp_rate, d) -> list[dict]:
 
 
 def build_stops(stops, links, d) -> list[dict]:
-    idx, dist = ly.snap_stops([s["geom"] for s in stops], [l["geom"] for l in links], d["shelter"]["snap_m"])
+    idx, dist = snap_nearest(np.asarray([s["geom"] for s in stops], dtype=object), [l["geom"] for l in links], d["shelter"]["snap_m"])
     rows = []
     for s, i, dd in zip(stops, idx, dist):
         q, src = ly.shelter_quality(s["tags"], d)
@@ -79,9 +80,7 @@ def build_stops(stops, links, d) -> list[dict]:
 
 
 def write_rows(path: Path, rows: list[dict], epsg: int, geom_type: str) -> None:
-    keys = [k for k in rows[0] if k != "geom"] if rows else []
-    geoparquet.write(path, {k: [r[k] for r in rows] for k in keys}, [wkb.dumps(r["geom"]) for r in rows],
-                     epsg, [geom_type])
+    geoparquet.write_rows(path, rows, epsg, [geom_type])
 
 
 def preview_layers(page: Path, rows: list[dict], stops: list[dict], bbox: BBox, title: str, epsg: int) -> Path:

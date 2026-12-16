@@ -1,14 +1,13 @@
 """s09 attribute layers: defaults by road class and land use, plus the little OSM evidence there is."""
 from __future__ import annotations
 
-import tomllib
+from pune_twin.config import load_toml
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import shapely
 
-from pune_twin.buildings import snap_nearest
 
 DEFAULTS_PATH = Path(__file__).resolve().parents[2] / "config" / "layer_defaults.toml"
 FIELDS = ["encroachment", "parking", "potholes_per_km", "footpath_quality", "lighting"]
@@ -16,8 +15,7 @@ UNIT_FIELDS = {"encroachment", "parking", "footpath_quality", "lighting"}   # cl
 
 
 def load_defaults(path: Path = DEFAULTS_PATH) -> dict:
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return load_toml(path)
 
 
 def link_values(highway: str, use: str | None, d: dict) -> dict[str, float] | None:
@@ -68,5 +66,3 @@ def shelter_quality(tags: dict, d: dict) -> tuple[float, str]:
     return d["shelter"]["unmapped"], "default"
 
 
-def snap_stops(stops: list, link_geoms: list, max_m: float) -> tuple[np.ndarray, np.ndarray]:
-    return snap_nearest(np.asarray(stops, dtype=object), link_geoms, max_m)
