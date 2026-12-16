@@ -84,3 +84,9 @@ Before commit: /code-review and /simplify. Before merge: /security-review.
   extent test). Not done. Stored data is UTM, so no regeneration.
 - User approvals in effect: commit freely, self-approve designs, local merge only, no git push.
 - Flake seen once: test_s03_pilot_under_budget failed while the review agent was running; passes since.
+
+## 2026-12-16 resume point
+
+- s03-roads + s04-control reviewed (/simplify, /code-review, /security-review clean) and merged into local main (no push). Origin northing now 2020000. 129 tests pass.
+- Pilot s04 after review fix: 74 mapped + 75 inferred signalised junctions, 168 controllers, 368 phases.
+- Next P1 plan script: 05 (see plan PDF). Skipped simplify items (shared report/CLI helpers, CLink vs Link, [control] config) are candidates for a later cleanup pass.
